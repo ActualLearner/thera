@@ -1,0 +1,63 @@
+# Open Questions — Thera (Updated 2026-10-13)
+
+Source of truth for unresolved architecture/design questions. Move items to ADRs/spec when decided; keep this file as the frontier before the next grilling round.
+
+## Resolved (Moved)
+
+- **Amend vs Steer** — Resolved Oct 13: unified into `Steer` (ADR-0003 Accepted, CONTEXT.md updated). Any mid-flight tweak or redirect is `Steer`.
+- **Enqueue semantics** — Resolved Oct 13: FIFO, max 5, in-memory for hackathon, HUD-visible + voice- and click-cancellable, auto-drain, `enqueue`-while-idle → `Invoke`.
+- **Abort side effects** — Resolved Oct 13: leave partial state as-is, no auto-undo; user may request undo via new Steer.
+- **Status queries during execution** — Resolved Oct 13: answer live, read-only over `executor_state`, does not pause/interrupt Executor; HUD always live.
+
+## Open
+
+### P0 — Must Decide Before Ticket Slicing (`.scratch/thera/issues/02+`)
+
+1. **Interrupt classifier threshold + training source**
+   - What confidence threshold defines `ignore` vs `abort/steer/enqueue`? Initial RFC used 0.70 for abort/steer, 0.60 for ignore — are these calibrated or placeholder?
+   - Do we train a local NeMo/SetFit head on canned utterances, or call a hosted Jev API? Local = privacy + latency win; hosted = faster to ship.
+   - Depends on: chosen model size / where it runs (sidecar CPU vs Nebius).
+   - Blocks: interrupt subsystem ticket, eval plan.
+
+2. **Status-query voice surface**
+   - `"what are you doing?"` as read-only answer while executing — is the voice answer a fixed template over `executor_state`, or a Tier-1 Nano call (risk: extra LLM latency while executing)?
+   - If template, what fields are spoken (current step name, queue length, last error)?
+   - Depends on: HUD state schema finalization.
+   - Blocks: HUD + voice-response tickets.
+
+3. **Memory `search` explicit vs implicit trigger**
+   - Should `memory_search` fire automatically when Tier 1 detects a time signal (e.g., "Thursday") or only on explicit phrasing ("bring up the assignment from Thursday")? Current ADR-0002 says Tier 1 decides — but do we also offer an explicit command (`"search your memory for..."`)?
+   - Depends on: Tier-1 prompt shaping.
+   - Blocks: memory subsystem ticket, demo script.
+
+### P1 — Should Decide This Week
+
+4. **Wayland vs X11**
+   - `xdotool`/`wmctrl` are X11-only. On Wayland (default on Ubuntu/Fedora), fallback is `ydotool`/`wtype` or XWayland. For the hackathon demo, do we pin to X11 session and document Wayland as a limitation, or add the `ydotool` fallback now?
+   - Depends on: target demo machines (reviewer environment is not known).
+   - Blocks: OSController ticket.
+
+5. **Multimodal fallback (Tier 3)**
+   - When Tier 2 text recovery fails, do we add a Tier-3 screenshot → Nemotron vision step for grounding? The RFC listed it as Tier 3 but spec marked it out-of-scope.
+   - Depends on: Tier-2 error distribution during integration testing.
+   - Blocks: not urgent; safe to leave out-of-scope unless Tier-2 proves insufficient.
+
+6. **Per-message LoRA / weights as memory**
+   - The per-turn LoRA training idea (conversation baked into weights via Token Factory): keep deferred to post-hackathon, or prototype a nightly LoRA refresh as a Compact Summary replacement?
+   - Depends on: Token Factory fine-tune latency/budget and Nano memorization eval.
+   - Blocks: nothing for hackathon; tracked for later.
+
+### P2 — Tracked, Decide Later
+
+7. **Deferred Queue persistence across reboot**
+   - Hackathon keeps it in-memory and clears on reboot. Should a later version spill to `~/.thera/queue.json` so queued items survive restart?
+   - Depends on: user expectation once Thera is daily-driver.
+
+8. **Parallel / sub-agent execution**
+   - Full parallel ActionSequences (sub-agents) while one waits — deferred for hackathon (focus contention). Explore after the single-threaded Executor + FIFO queue is proven.
+   - Depends on: sub-agent design + focus arbitration.
+
+## How to Update This File
+
+- When a P0/P1 question is answered, remove it from Open and add a one-line entry under "Resolved" with the decision date and the pointer (ADR/spec line). Update the referenced ADR/spec in the same commit.
+- Grilling rounds use this file as their frontier: every item here is a question we can ask without prerequisites; answered items push new questions outward.
