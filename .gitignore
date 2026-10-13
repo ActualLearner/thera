@@ -1,0 +1,15 @@
+# deps / build
+node_modules/
+dist/
+target/
+.venv/
+__pycache__/
+*.pyc
+# env / local
+.env
+.thera/
+*.db
+# tauri
+src-tauri/target/
+# os
+.DS_Store
