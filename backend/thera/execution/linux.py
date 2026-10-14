@@ -1,10 +1,10 @@
 """LinuxController: OSController implementation for the xdg-open tool.
 
 Hackathon scope is deliberately narrow — ticket 1 needs exactly one primitive
-to prove the vertical slice. Other Section tools (`xdotool`, `wmctrl`, `bash`,
-`gui_click`) are recognised and reported as unimplemented rather than silently
-mishandled, so a planner that emits them produces a clear failed StepResult
-instead of odd OS behaviour.
+to prove the vertical slice. Other ActionSequence tools (`xdotool`, `wmctrl`,
+`bash`, `gui_click`) are recognised and reported as unimplemented rather than
+silently mishandled, so a planner that emits them produces a clear failed
+StepResult instead of odd OS behaviour.
 
 Exit-code conventions:
   * 0   success
@@ -75,12 +75,12 @@ class LinuxController:
     # -- xdg-open ----------------------------------------------------------
 
     def _xdg_open(self, step: Step) -> StepResult:
-        target = step.args.get("target") or step.args.get("url")
+        target = step.args.get("target")
         if not target:
             return StepResult(
                 step=step,
                 exit_code=EXIT_DRIVER_ERROR,
-                stderr="xdg-open requires a 'target' (or 'url') argument",
+                stderr="xdg-open requires a 'target' argument",
                 reason="bad_args",
             )
 

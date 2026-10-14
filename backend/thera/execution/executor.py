@@ -1,9 +1,9 @@
 """Executor: single-threaded runner over an ActionSequence.
 
 Runs steps in order against an OSController, collecting StepResults, and stops
-on the first failed step (CONTEXT.md: "On any non-zero exit, yields to
-Escalation Engine"). Tier 2 is deliberately not built here — a failure is
-reported, not repaired.
+on the first failed step. CONTEXT.md describes the eventual behaviour as
+"yields to Escalation Engine"; Tier 2 is not built yet (ADR-0001, ticket 1
+scope), so a failure is reported to the caller, not repaired.
 
 The Executor does not import any concrete OSController; it depends only on the
 `OSController` Protocol from contracts.py.

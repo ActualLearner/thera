@@ -10,7 +10,7 @@ from __future__ import annotations
 import subprocess
 
 from thera.contracts import Step
-from thera.execution.linux import LinuxController
+from thera.execution.linux import EXIT_DRIVER_ERROR, LinuxController
 
 # --------------------------------------------------------------------------
 # Fakes
@@ -63,13 +63,22 @@ def test_xdg_open_passes_timeout_to_runner():
     assert runner.calls[0][1] == 2.5
 
 
-def test_xdg_open_reads_url_alias():
+def test_xdg_open_rejects_undocumented_url_alias():
+    """The wire shape is {"target": ...} only (tier1.py system prompt).
+
+    The undocumented "url" alias was removed per code review: two files
+    disagreed about the wire shape of the same tool. A url-only step must
+    fail explicitly rather than be silently accepted.
+    """
     runner = FakeRunner(Completed(returncode=0))
     controller = LinuxController(runner=runner)
 
-    controller.execute(Step("xdg-open", {"url": "https://example.com"}))
+    result = controller.execute(Step("xdg-open", {"url": "https://example.com"}))
 
-    assert runner.calls[0][0] == ["xdg-open", "https://example.com"]
+    assert result.exit_code == EXIT_DRIVER_ERROR
+    assert result.reason == "bad_args"
+    assert "'target'" in result.stderr
+    assert runner.calls == []  # nothing was executed
 
 
 # --------------------------------------------------------------------------

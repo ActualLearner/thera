@@ -47,6 +47,10 @@ class _HttpClient(Protocol):
     def post(self, url: str, **kwargs: Any) -> Any: ...
 
 
+_ALLOWED_TOOLS_LINE = (
+    "Allowed tools: " + ", ".join(sorted(TIER1_TOOLS)) + "."
+)
+
 _SYSTEM_PROMPT = """\
 You are Thera's Tier-1 planner. Convert the user's spoken request into a
 minimal, ordered ActionSequence of deterministic OS steps.
@@ -54,7 +58,7 @@ minimal, ordered ActionSequence of deterministic OS steps.
 Respond with JSON only, matching:
 {"steps": [{"tool": <tool>, "args": {...}}], "confidence": <0..1>, "rationale": "<short>"}
 
-Allowed tools: xdg-open, xdotool, wmctrl, bash, memory_search, gui_click.
+""" + _ALLOWED_TOOLS_LINE + """
 Rules:
 - Use the fewest steps that achieve the goal.
 - xdg-open takes {"target": "<url-or-path>"} for opening URLs, files, and apps.
