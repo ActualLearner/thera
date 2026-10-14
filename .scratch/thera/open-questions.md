@@ -65,3 +65,14 @@ Source of truth for unresolved architecture/design questions. Move items to ADRs
 ## Resolved 2026-10-14 (AM)
 
 - **GUI grounding → DOM vs vision**: Settled — four-step grounding resolver (CDP DOM → Chrome AX Tree → AT-SPI2 → EWMH) handles ~90-95% of cases without a screenshot. `screenshot` exists only as a Tier-2-only tool and is the last option. Deferred to the end of the build.
+
+## Resolved 2026-10-14 (later)
+
+- **Interrupt classifier source**: Hosted free-tier API. Jev-like classifiers shipped after Jev; do not train locally. Survey tracked below. Criteria: <100ms, ~0 cost, no training required, maps to `abort`/`steer`/`enqueue`/`ignore`.
+- **Memory-search trigger**: **Implicit.** Tier 1 (Nano) chooses `memory_search` as a normal tool when it sees a reference the Live Window/Compact Summary cannot satisfy (e.g. a date like "Thursday"). No magic phrase. Prompt needs a handful of time-reference examples. `memory_search` stays in Tier 1's allowlist.
+- **Endpointing**: Local VAD (silence ~300-500ms) **plus** a semantic-completeness classifier on partial transcripts (same hosted classifier vendor as the interrupt classifier — reuse the client). VAD catches normal stops; the classifier rescues mid-sentence pauses ("open chrome to... [pause] ...YouTube"). Thresholds tuned after milestone 1 measurement.
+- **Tier 2 scope**: Milestone 1 is Tier 1 only, end-to-end, until a working demo passes. Tier 2 tickets come after.
+
+## Newly on the critical path (milestone 1)
+
+- **Hosted classifier provider selection** — now blocks both the interrupt classifier AND endpointing. Pick one this week. Candidates to survey: post-Jev intent classifiers with free tiers, HF-hosted small sequence classifiers, GLiNER-style zero-shot, small structured-output SLMs.
