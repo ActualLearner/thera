@@ -70,8 +70,29 @@ class Pipeline:
         request_start = time.perf_counter()
 
         # 1. STT -----------------------------------------------------------
+        # A failure here is reported like a planner failure — STOPPED HUD
+        # event + PipelineResult — instead of escaping the boundary.
         stt_start = time.perf_counter()
-        transcript = self._stt.transcribe(audio)
+        try:
+            transcript = self._stt.transcribe(audio)
+        except Exception as exc:
+            stt_ms = (time.perf_counter() - stt_start) * 1000.0
+            self._emit_latency("stt", stt_ms, error=type(exc).__name__)
+            # No escalation in ticket 1: report and stop.
+            self._emit(HudEvent(state=HudState.STOPPED, detail=str(exc)))
+            return PipelineResult(
+                transcript="",
+                sequence=ActionSequence(steps=[]),
+                results=[],
+                succeeded=False,
+                latency=LatencyBreakdown(
+                    stt_ms=stt_ms,
+                    planning_ms=0.0,
+                    first_action_ms=stt_ms,
+                    total_ms=(time.perf_counter() - request_start) * 1000.0,
+                ),
+                error=str(exc),
+            )
         stt_ms = (time.perf_counter() - stt_start) * 1000.0
         self._emit_latency("stt", stt_ms)
 
@@ -138,7 +159,15 @@ class Pipeline:
         if report.succeeded:
             self._emit(HudEvent(state=HudState.DONE))
         else:
-            detail = report.results[-1].stderr if report.results else "no steps ran"
+            if report.results:
+                last = report.results[-1]
+                # stderr can be empty on some failures; never emit a blank
+                # detail — name the tool and exit code instead.
+                detail = last.stderr or (
+                    f"{last.step.tool} failed (exit {last.exit_code})"
+                )
+            else:
+                detail = "no steps ran"
             self._emit(HudEvent(state=HudState.STOPPED, detail=detail))
 
         return PipelineResult(

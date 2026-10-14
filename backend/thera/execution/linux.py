@@ -99,6 +99,16 @@ class LinuxController:
                 exit_code=EXIT_TIMEOUT,
                 stderr=f"timeout: {self._xdg_open_binary} exceeded {self.timeout}s",
             )
+        except OSError as exc:
+            # FileNotFoundError is handled above; any other OS-level failure
+            # (PermissionError, ...) must become a failed StepResult, not an
+            # exception escaping the controller mid-sequence.
+            return StepResult(
+                step=step,
+                exit_code=EXIT_DRIVER_ERROR,
+                stderr=f"{self._xdg_open_binary}: {exc}",
+                reason="os_error",
+            )
 
         return StepResult(
             step=step,

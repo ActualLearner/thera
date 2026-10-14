@@ -86,6 +86,19 @@ def test_xdg_open_rejects_undocumented_url_alias():
 # --------------------------------------------------------------------------
 
 
+def test_other_os_errors_map_to_driver_error():
+    """PermissionError & friends become failed StepResults, not escapes."""
+    runner = FakeRunner(PermissionError("permission denied"))
+    controller = LinuxController(runner=runner)
+
+    result = controller.execute(Step("xdg-open", {"target": "https://example.com"}))
+
+    assert result.exit_code == EXIT_DRIVER_ERROR
+    assert result.reason == "os_error"
+    assert "permission denied" in result.stderr
+    assert not result.ok
+
+
 def test_missing_binary_maps_to_exit_code_127():
     runner = FakeRunner(FileNotFoundError("xdg-open"))
     controller = LinuxController(runner=runner)

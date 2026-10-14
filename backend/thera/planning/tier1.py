@@ -188,9 +188,17 @@ class Tier1Planner:
     def _extract_content(response: Any) -> str:
         try:
             payload = response.json()
-            return payload["choices"][0]["message"]["content"]
+            content = payload["choices"][0]["message"]["content"]
         except Exception as exc:
             raise PlannerError(f"unexpected response shape: {exc}") from exc
+        if not isinstance(content, str):
+            # plan() promises malformed model output becomes PlannerError; a
+            # null/object content would otherwise escape as AttributeError /
+            # TypeError from _strip_code_fence downstream.
+            raise PlannerError(
+                f"model returned non-string content: {type(content).__name__}"
+            )
+        return content
 
     @staticmethod
     def _parse_sequence(content: str) -> ActionSequence:
@@ -203,13 +211,34 @@ class Tier1Planner:
         if not isinstance(data, dict) or "steps" not in data:
             raise PlannerError("model JSON missing 'steps'")
 
-        try:
-            steps = [
-                Step(tool=item["tool"], args=item.get("args", {}))
-                for item in data["steps"]
-            ]
-        except (KeyError, TypeError) as exc:
-            raise PlannerError(f"malformed step in model JSON: {exc}") from exc
+        raw_steps = data["steps"]
+        if not isinstance(raw_steps, list):
+            raise PlannerError(
+                f"model JSON 'steps' must be a list, got {type(raw_steps).__name__}"
+            )
+
+        # Validate field types explicitly: a non-string `tool` would pass Step
+        # construction and explode later in validate_sequence with an
+        # unhashable-type TypeError instead of a PlannerError.
+        steps: list[Step] = []
+        for item in raw_steps:
+            if not isinstance(item, dict):
+                raise PlannerError(
+                    f"malformed step in model JSON: expected object, "
+                    f"got {type(item).__name__}"
+                )
+            tool = item.get("tool")
+            args = item.get("args", {})
+            if not isinstance(tool, str):
+                raise PlannerError(
+                    "malformed step in model JSON: 'tool' must be a string, "
+                    f"got {type(tool).__name__}"
+                )
+            if not isinstance(args, dict):
+                raise PlannerError(
+                    "malformed step in model JSON: 'args' must be an object"
+                )
+            steps.append(Step(tool=tool, args=args))
 
         return ActionSequence(
             steps=steps,

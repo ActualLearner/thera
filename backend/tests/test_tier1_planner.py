@@ -172,6 +172,44 @@ def test_plan_rejects_model_emitting_screenshot():
         planner.plan("look at my screen")
 
 
+def test_plan_raises_planner_error_on_null_content():
+    # A provider returning content: null must surface as PlannerError, not
+    # escape as AttributeError/TypeError from _strip_code_fence.
+    planner, _ = _planner(_chat_completion(None))
+
+    with pytest.raises(PlannerError):
+        planner.plan("open youtube")
+
+
+def test_plan_raises_planner_error_on_non_string_tool():
+    # A dict tool would explode with an unhashable-type TypeError inside
+    # validate_sequence; the parser must reject it as PlannerError.
+    planner, _ = _planner(
+        _chat_completion(_plan_json([{"tool": {"name": "xdg-open"}}]))
+    )
+
+    with pytest.raises(PlannerError):
+        planner.plan("open youtube")
+
+
+def test_plan_raises_planner_error_on_non_object_step():
+    planner, _ = _planner(_chat_completion(_plan_json(["open youtube"])))
+
+    with pytest.raises(PlannerError):
+        planner.plan("open youtube")
+
+
+def test_plan_raises_planner_error_on_non_list_steps():
+    class NonListResponse(FakeResponse):
+        def json(self) -> dict:
+            return {"choices": [{"message": {"content": '{"steps": 5}'}}]}
+
+    planner, _ = _planner(NonListResponse(200, {}))
+
+    with pytest.raises(PlannerError):
+        planner.plan("open youtube")
+
+
 def test_plan_raises_on_malformed_json():
     planner, _ = _planner(_chat_completion("definitely not json"))
 

@@ -90,6 +90,11 @@ def main(argv: list[str] | None = None) -> int:
     print(f"input   : {args.transcript!r}")
     print("-" * 60)
 
+    # -- Request clock starts before the first measured stage --------------
+    # `first_action` is defined as request-start -> first dispatch (same as
+    # Pipeline), so the timer must cover STT + planning + execution start.
+    request_start = time.perf_counter()
+
     # -- STT (only when audio is supplied) --------------------------------
     stt_ms: float | None = None
     transcript = args.transcript
@@ -126,7 +131,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {i}. {step.tool} {step.args}")
 
     # -- Execution ---------------------------------------------------------
-    request_start = time.perf_counter()
     first_action_ms: float | None = None
 
     def _on_first_dispatch(_ts: float) -> None:
@@ -151,9 +155,12 @@ def main(argv: list[str] | None = None) -> int:
     print("latency breakdown")
     print(f"  stt            : {'skipped' if stt_ms is None else f'{stt_ms:.1f} ms'}")
     print(f"  tier1_planning : {planning_ms:.1f} ms")
-    first = first_action_ms if first_action_ms is not None else planning_ms
-    print(f"  first_action   : {first:.1f} ms"
-          + ("" if first_action_ms is not None else " (plan-only; no dispatch)"))
+    if first_action_ms is not None:
+        print(f"  first_action   : {first_action_ms:.1f} ms")
+    else:
+        # No dispatch happened (dry-run), so there is no honest number for
+        # request-start -> first action. Report that instead of a proxy.
+        print("  first_action   : n/a (no dispatch)")
     return 0
 
 

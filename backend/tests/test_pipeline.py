@@ -20,6 +20,14 @@ class FakeSTT:
         return self.transcript
 
 
+class FailingSTT:
+    def __init__(self, exc: Exception) -> None:
+        self._exc = exc
+
+    def transcribe(self, audio: bytes) -> str:
+        raise self._exc
+
+
 class StubPlanner:
     def __init__(self, sequence: ActionSequence) -> None:
         self.sequence = sequence
@@ -76,6 +84,44 @@ def test_pipeline_runs_transcript_through_to_execution():
     assert controller.seen == [target]
     assert result.succeeded is True
     assert result.transcript == "open youtube"
+
+
+def test_stt_failure_is_reported_as_stopped_result():
+    """STT errors must not escape the boundary — same contract as planner errors."""
+    events: list[HudEvent] = []
+    pipeline = Pipeline(
+        stt=FailingSTT(RuntimeError("STT transport down")),
+        planner=StubPlanner(ActionSequence(steps=[])),
+        executor=Executor(RecordingController()),
+        emit=events.append,
+    )
+
+    result = pipeline.handle_utterance(b"pcm")
+
+    assert result.succeeded is False
+    assert result.error == "STT transport down"
+    assert result.results == []
+    assert [e.state for e in events] == [HudState.STOPPED]
+    assert events[-1].detail == "STT transport down"
+
+
+def test_failure_detail_falls_back_when_stderr_is_empty():
+    from thera.contracts import StepResult
+
+    step = Step("xdg-open", {"target": "https://x"})
+    controller = RecordingController(
+        results=[StepResult(step=step, exit_code=3, stderr="")]
+    )
+    pipeline, _, _, events = _pipeline(
+        "open x", ActionSequence(steps=[step]), controller=controller
+    )
+
+    result = pipeline.handle_utterance(b"pcm")
+
+    assert result.succeeded is False
+    stopped = [e for e in events if e.state == HudState.STOPPED]
+    assert stopped, "expected a STOPPED event"
+    assert stopped[-1].detail == "xdg-open failed (exit 3)"
 
 
 def test_pipeline_passes_pc_profile_to_planner():
