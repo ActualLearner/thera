@@ -1,0 +1,337 @@
+"""The Resolver: capability-first ordering (ADR-0006) over the rungs
+DOM -> AX tree -> EWMH, never falling back to vision (ADR-0005).
+
+Everything here runs with a fake CDP transport and a fake wmctrl runner —
+no browser and no X display required.
+"""
+
+from __future__ import annotations
+
+import json
+
+from thera.contracts import CapabilityProfile, GroundingMethod
+from thera.grounding.cdp import CdpClient, CdpError, FakeCdpTransport
+from thera.grounding.ewmh import WmctrlClient
+from thera.grounding.resolver import Resolver
+
+
+# --------------------------------------------------------------------------
+# Helpers
+# --------------------------------------------------------------------------
+
+
+def _rect(x, y, w, h):
+    return json.dumps({"result": {"type": "object", "value": {"x": x, "y": y, "width": w, "height": h}}})
+
+
+def _no_dom_element():
+    return json.dumps({"result": {"type": "undefined"}})
+
+
+def _ax_tree(entries):
+    return json.dumps({"nodes": entries})
+
+
+def _client(transport):
+    return CdpClient(transport)
+
+
+WMCTRL_TEXT = "Thera — Chromium — 800x600\n"
+
+
+def _wmctrl_runner(argv):
+    if argv[0] == "wmctrl":
+        return "0x03a0000a  0 300   200  800  600  host Chromium\n"
+    return "_NET_FRAME_EXTENTS(CARDINAL) = 1, 1, 28, 1\n"
+
+
+def _wmctrl_client():
+    return WmctrlClient(runner=_wmctrl_runner)
+
+
+# --------------------------------------------------------------------------
+# Protocol conformance
+# --------------------------------------------------------------------------
+
+
+def test_resolver_satisfies_grounding_resolver_protocol():
+    # GroundingResolver is a structural Protocol and is not @runtime_checkable
+    # (contracts.py is frozen), so we check conformance structurally: the
+    # method exists and accepts the protocol's parameters.
+    transport = FakeCdpTransport({})
+    resolver = Resolver(cdp=_client(transport), wmctrl=_wmctrl_client())
+    assert callable(getattr(resolver, "resolve", None))
+    import inspect
+
+    signature = inspect.signature(resolver.resolve)
+    assert {"target", "window_hint"} <= set(signature.parameters)
+
+
+# --------------------------------------------------------------------------
+# DOM rung
+# --------------------------------------------------------------------------
+
+
+def test_dom_hit_returns_coords_and_method_dom():
+    transport = FakeCdpTransport({"Runtime.evaluate": _rect(100, 200, 80, 40)})
+    resolver = Resolver(cdp=_client(transport), wmctrl=_wmctrl_client())
+    result = resolver.resolve("Save")
+    assert result.found
+    assert (result.x, result.y) == (140, 220)
+    assert result.method is GroundingMethod.DOM
+
+
+def test_window_hint_is_used_to_pick_the_page():
+    transport = FakeCdpTransport({"Runtime.evaluate": _rect(1, 2, 3, 4)})
+    resolver = Resolver(cdp=_client(transport), wmctrl=_wmctrl_client())
+    resolver.resolve("Save", window_hint="Chromium")
+    # The hint must reach CDP as a query param on the first call, not be ignored.
+    method, params = transport.calls[0]
+    assert method == "Runtime.evaluate"
+    assert "Chromium" in json.dumps(params)
+
+
+# --------------------------------------------------------------------------
+# Fall-through: DOM -> AX tree -> EWMH
+# --------------------------------------------------------------------------
+
+
+def test_dom_miss_falls_through_to_ax_tree():
+    transport = FakeCdpTransport(
+        {
+            "Runtime.evaluate": _no_dom_element(),
+            # Complete, clean DOM miss: selector query also comes up empty.
+            "DOM.getDocument": json.dumps({"root": {"nodeId": 1}}),
+            "DOM.querySelector": json.dumps({"nodeId": 0}),
+            "Accessibility.getFullAXTree": _ax_tree(
+                [
+                    {
+                        "nodeId": "2",
+                        "role": {"value": "button"},
+                        "name": {"value": "Save"},
+                        "backendDOMNodeId": 42,
+                    }
+                ]
+            ),
+            "DOM.getBoxModel": json.dumps({"model": {"content": [0, 0, 100, 0, 100, 50, 0, 50]}}),
+        }
+    )
+    resolver = Resolver(cdp=_client(transport), wmctrl=_wmctrl_client())
+    result = resolver.resolve("Save")
+    assert result.found
+    assert (result.x, result.y) == (50, 25)
+    assert result.method is GroundingMethod.AX_TREE
+    # The DOM rung really ran and really missed, rather than raising early.
+    assert "DOM.querySelector" in [m for m, _ in transport.calls]
+
+
+def test_protocol_error_on_dom_rung_still_falls_through_to_ax_tree():
+    # A malformed DOM reply must not abort the whole resolve; the AX rung runs.
+    transport = FakeCdpTransport(
+        {
+            "Runtime.evaluate": _no_dom_element(),
+            "DOM.getDocument": "not json",
+            "Accessibility.getFullAXTree": _ax_tree(
+                [
+                    {
+                        "nodeId": "2",
+                        "role": {"value": "button"},
+                        "name": {"value": "Save"},
+                        "backendDOMNodeId": 42,
+                    }
+                ]
+            ),
+            "DOM.getBoxModel": json.dumps({"model": {"content": [0, 0, 100, 0, 100, 50, 0, 50]}}),
+        }
+    )
+    resolver = Resolver(cdp=_client(transport), wmctrl=_wmctrl_client())
+    result = resolver.resolve("Save")
+    assert result.found
+    assert result.method is GroundingMethod.AX_TREE
+
+
+def _clean_miss_transport(extra=None):
+    """A transport where both CDP rungs miss cleanly."""
+    responses = {
+        "Runtime.evaluate": _no_dom_element(),
+        "DOM.getDocument": json.dumps({"root": {"nodeId": 1}}),
+        "DOM.querySelector": json.dumps({"nodeId": 0}),
+        "Accessibility.getFullAXTree": _ax_tree([]),
+    }
+    if extra:
+        responses.update(extra)
+    return FakeCdpTransport(responses)
+
+
+def test_dom_and_ax_miss_fall_through_to_ewmh():
+    # A frame-button target: no DOM element and no AX node named "minimize",
+    # but EWMH can compute it from the frame extents.
+    resolver = Resolver(cdp=_client(_clean_miss_transport()), wmctrl=_wmctrl_client())
+    result = resolver.resolve("minimize", window_hint="Chromium")
+    assert result.found
+    assert result.method is GroundingMethod.EWMH
+
+
+def test_ewmh_frame_button_coords_are_computed_from_extents():
+    resolver = Resolver(cdp=_client(_clean_miss_transport()), wmctrl=_wmctrl_client())
+    result = resolver.resolve("close", window_hint="Chromium")
+    assert result.found
+    # Window client origin (300, 200), 800x600, extents right=1 top=28.
+    # close x = 300 + 800 + 1 - gap(4) - size//2(8) = 1089
+    # close y = 200 - 28//2 = 186
+    assert (result.x, result.y) == (1089, 186)
+
+
+def test_total_miss_returns_found_false_with_no_method_and_never_vision():
+    resolver = Resolver(cdp=_client(_clean_miss_transport()), wmctrl=_wmctrl_client())
+    result = resolver.resolve("Frobnicate the widget", window_hint="Chromium")
+    assert result.found is False
+    assert result.x is None and result.y is None
+    assert result.method is None
+    # Vision is another ticket's job; the resolver must never claim it.
+    assert result.method != GroundingMethod.VISION
+
+
+def test_total_miss_when_no_window_matches_the_hint():
+    resolver = Resolver(cdp=_client(_clean_miss_transport()), wmctrl=_wmctrl_client())
+    result = resolver.resolve("minimize", window_hint="Definitely Not Open")
+    assert result.found is False
+    assert result.method is None
+
+
+# --------------------------------------------------------------------------
+# Capability-first ordering (ADR-0006) — the important behaviour
+# --------------------------------------------------------------------------
+
+
+def _profile(*, has_dom, has_a11y):
+    return CapabilityProfile(
+        app="chromium",
+        has_cli=None,
+        has_dom=has_dom,
+        has_a11y=has_a11y,
+        is_canvas=not (has_dom or has_a11y),
+        keyed_by="session",
+    )
+
+
+def test_profile_without_dom_skips_dom_rung_entirely():
+    transport = _clean_miss_transport(
+        {
+            "Runtime.evaluate": _rect(1, 2, 3, 4),  # would hit if DOM were consulted
+            "Accessibility.getFullAXTree": _ax_tree(
+                [
+                    {
+                        "nodeId": "2",
+                        "role": {"value": "button"},
+                        "name": {"value": "Save"},
+                        "backendDOMNodeId": 42,
+                    }
+                ]
+            ),
+            "DOM.getBoxModel": json.dumps({"model": {"content": [0, 0, 100, 0, 100, 50, 0, 50]}}),
+        }
+    )
+    resolver = Resolver(cdp=_client(transport), wmctrl=_wmctrl_client())
+    result = resolver.resolve("Save", window_hint="Chromium", profile=_profile(has_dom=False, has_a11y=True))
+    assert result.found
+    assert result.method is GroundingMethod.AX_TREE
+    # The DOM query expression must never have been evaluated.
+    evaluated = [
+        json.dumps(params)
+        for method, params in transport.calls
+        if method == "Runtime.evaluate"
+    ]
+    assert not any("getBoundingClientRect" in e for e in evaluated), (
+        "DOM rung was consulted despite profile.has_dom=False"
+    )
+
+
+def test_profile_without_dom_or_a11y_uses_ewmh_only():
+    transport = _clean_miss_transport()
+    resolver = Resolver(cdp=_client(transport), wmctrl=_wmctrl_client())
+    result = resolver.resolve("minimize", window_hint="Chromium", profile=_profile(has_dom=False, has_a11y=False))
+    assert result.found
+    assert result.method is GroundingMethod.EWMH
+    assert not transport.calls, "no CDP rung should run when the profile disables both"
+
+
+# --------------------------------------------------------------------------
+# Failure handling — actionable errors, not stack traces
+# --------------------------------------------------------------------------
+
+
+def test_no_browser_running_still_tries_the_next_rung():
+    # The CDP transport raises (no Chrome); the resolver must degrade to EWMH
+    # rather than propagate the exception.
+    class DeadTransport(FakeCdpTransport):
+        def call(self, method, params):
+            raise CdpError("cannot connect to CDP at 127.0.0.1:9222")
+
+    transport = DeadTransport({})
+    resolver = Resolver(cdp=_client(transport), wmctrl=_wmctrl_client())
+    result = resolver.resolve("minimize", window_hint="Chromium")
+    assert result.found
+    assert result.method is GroundingMethod.EWMH
+
+
+def test_nothing_available_returns_found_false_rather_than_raising():
+    class DeadTransport(FakeCdpTransport):
+        def call(self, method, params):
+            raise CdpError("no browser")
+
+    def dead_runner(argv):
+        from thera.grounding.ewmh import WmctrlError
+
+        raise WmctrlError("wmctrl unavailable")
+
+    resolver = Resolver(cdp=_client(DeadTransport({})), wmctrl=WmctrlClient(runner=dead_runner))
+    result = resolver.resolve("Save", window_hint="Chromium")
+    assert result.found is False
+    assert result.method is None
+
+
+# --------------------------------------------------------------------------
+# Vision is out of scope (ADR-0005)
+# --------------------------------------------------------------------------
+
+
+def test_grounding_package_never_references_vision():
+    """The resolver's job is the fast path; vision belongs to another ticket.
+
+    A source-level guard: prevent a future edit from quietly adding a vision
+    fallback here. We look for the vision *enum member* and the `screenshot`
+    tool as a string literal, not mentions in prose docstrings.
+    """
+    import thera.grounding as grounding_pkg
+
+    from pathlib import Path
+
+    for module in ("resolver.py", "cdp.py", "ewmh.py"):
+        source = (Path(grounding_pkg.__file__).parent / module).read_text()
+        assert "GroundingMethod.VISION" not in source, f"{module} references vision"
+        assert '"screenshot"' not in source, f"{module} references the screenshot tool"
+        assert "'screenshot'" not in source, f"{module} references the screenshot tool"
+
+
+# --------------------------------------------------------------------------
+# Capability profile: canvas apps
+# --------------------------------------------------------------------------
+
+
+def test_canvas_profile_with_no_dom_or_a11y_falls_to_ewmh_only():
+    # A canvas app has neither DOM nor a11y; EWMH still covers its frame.
+    profile = CapabilityProfile(
+        app="figma",
+        has_cli=None,
+        has_dom=False,
+        has_a11y=False,
+        is_canvas=True,
+        keyed_by="session",
+    )
+    transport = _clean_miss_transport()
+    resolver = Resolver(cdp=_client(transport), wmctrl=_wmctrl_client())
+    result = resolver.resolve("close", window_hint="Chromium", profile=profile)
+    assert result.found
+    assert result.method is GroundingMethod.EWMH
+    assert not transport.calls
