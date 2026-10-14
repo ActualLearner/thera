@@ -12,7 +12,7 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime};
@@ -28,9 +28,9 @@ pub const SIDECAR_NAME: &str = "thera-backend";
 /// Delay before the first restart attempt; doubles up to [`MAX_BACKOFF`].
 const INITIAL_BACKOFF: Duration = Duration::from_millis(500);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
-/// Backoff resets to [`INITIAL_BACKOFF`] once the backend has stayed up this long.
+/// Backoff resets once the backend has stayed up this long.
 const HEALTHY_UPTIME: Duration = Duration::from_secs(10);
-/// Give up after this many consecutive crashes; a permanently broken backend
+/// Give up after this many consecutive crashes: a permanently broken backend
 /// should be visible to the user, not an infinite respawn loop.
 const MAX_CONSECUTIVE_FAILURES: u32 = 5;
 
@@ -49,58 +49,50 @@ pub struct SidecarStatus {
     pub last_error: Option<String>,
 }
 
-/// Owns the sidecar child process and the restart loop.
-///
-/// Held in Tauri managed state. Dropping it stops supervision and kills the
-/// child, which is what happens on a clean app exit.
+/// Tauri managed state handle. Cheap to clone; all real state lives in [`Inner`].
+#[derive(Clone)]
 pub struct Supervisor {
     inner: Arc<Inner>,
 }
 
-struct Inner {
-    app: AppHandle,
-    child: Mutex<Option<CommandChild>>,
-    restarts: AtomicU32,
-    consecutive_failures: AtomicU32,
-    started_at_ms: AtomicU64,
-    last_error: Mutex<Option<String>>,
-    intent: Mutex<Intent>,
-}
-
 impl Supervisor {
-    /// Start supervision. Spawns the sidecar and the watchdog task.
+    /// Start supervision. Spawns the sidecar and installs the event wiring.
     pub fn start(app: AppHandle) -> Self {
-        let inner = Arc::new(Inner {
-            app,
-            child: Mutex::new(None),
-            restarts: AtomicU32::new(0),
-            consecutive_failures: AtomicU32::new(0),
-            started_at_ms: AtomicU64::new(0),
-            last_error: Mutex::new(None),
-            intent: Mutex::new(Intent::Run),
-        });
-        let sup = Self { inner };
-        sup.spawn_once();
+        let sup = Self {
+            inner: Arc::new(Inner {
+                app,
+                child: Mutex::new(None),
+                restarts: AtomicU32::new(0),
+                consecutive_failures: AtomicU32::new(0),
+                started_at_ms: AtomicU64::new(0),
+                last_error: Mutex::new(None),
+                intent: Mutex::new(Intent::Run),
+            }),
+        };
+        sup.inner.clone().spawn();
         sup
     }
 
     /// Kill the current child and start a fresh one (tray "Restart backend").
     pub fn restart(&self, app: &AppHandle) {
-        self.kill_child();
+        self.inner.kill_child();
         *self.inner.intent.lock().unwrap() = Intent::Run;
         self.inner.consecutive_failures.store(0, Ordering::SeqCst);
         self.inner.restarts.fetch_add(1, Ordering::SeqCst);
-        hud::emit(app, &HudEvent {
-            detail: Some("Restarting Agent Backend…".into()),
-            ..HudEvent::state_only(HudState::Listening)
-        });
-        self.spawn_once();
+        hud::emit(
+            app,
+            &HudEvent {
+                detail: Some("Restarting Agent Backend…".into()),
+                ..HudEvent::state_only(HudState::Listening)
+            },
+        );
+        self.inner.clone().spawn();
     }
 
     /// Stop supervision permanently and kill the child. Used on Quit.
     pub fn stop(&self) {
         *self.inner.intent.lock().unwrap() = Intent::Stop;
-        self.kill_child();
+        self.inner.kill_child();
     }
 
     /// Current status, for the `sidecar_status` command.
@@ -113,56 +105,70 @@ impl Supervisor {
             last_error: self.inner.last_error.lock().unwrap().clone(),
         }
     }
+}
 
-    fn kill_child(&self) {
-        if let Some(child) = self.inner.child.lock().unwrap().take() {
-            if let Err(err) = child.kill() {
-                eprintln!("[thera-shell] failed to kill sidecar: {err}");
-            }
-        }
+impl Drop for Supervisor {
+    fn drop(&mut self) {
+        // Never leave an orphaned Agent Backend behind.
+        self.stop();
     }
+}
 
+struct Inner {
+    app: AppHandle,
+    child: Mutex<Option<CommandChild>>,
+    restarts: AtomicU32,
+    consecutive_failures: AtomicU32,
+    started_at_ms: AtomicU64,
+    last_error: Mutex<Option<String>>,
+    intent: Mutex<Intent>,
+}
+
+impl Inner {
     /// Spawn the sidecar once and wire its event stream into the HUD log.
-    fn spawn_once(&self) {
-        let app = self.inner.app.clone();
-        match app.shell().sidecar(SIDECAR_NAME) {
+    fn spawn(self: Arc<Self>) {
+        match self.app.shell().sidecar(SIDECAR_NAME) {
             Ok(cmd) => match cmd.spawn() {
                 Ok((mut rx, child)) => {
-                    self.inner.started_at_ms.store(now_ms(), Ordering::SeqCst);
-                    *self.inner.child.lock().unwrap() = Some(child);
-                    *self.inner.last_error.lock().unwrap() = None;
+                    self.started_at_ms.store(now_ms(), Ordering::SeqCst);
+                    *self.child.lock().unwrap() = Some(child);
+                    *self.last_error.lock().unwrap() = None;
                     eprintln!("[thera-shell] Agent Backend sidecar started");
 
-                    let inner = Arc::clone(&self.inner);
+                    let me = Arc::clone(&self);
                     tauri::async_runtime::spawn(async move {
                         while let Some(event) = rx.recv().await {
                             match event {
                                 CommandEvent::Stdout(bytes) => {
                                     let line = String::from_utf8_lossy(&bytes);
-                                    let line = line.trim();
-                                    if !line.is_empty() {
+                                    for line in line.lines() {
+                                        let line = line.trim();
+                                        if line.is_empty() {
+                                            continue;
+                                        }
                                         eprintln!("[thera-backend] {line}");
                                         // The backend speaks JSON HudEvents on
-                                        // stdout (see contract); forward any it
-                                        // emits. Non-JSON lines are logs and
-                                        // are ignored here.
+                                        // stdout; forward any it emits. Plain
+                                        // log lines are ignored here.
                                         if let Some(ev) = parse_hud_event(line) {
-                                            hud::emit(&inner.app, &ev);
+                                            hud::emit(&me.app, &ev);
                                         }
                                     }
                                 }
                                 CommandEvent::Stderr(bytes) => {
                                     let line = String::from_utf8_lossy(&bytes);
-                                    let line = line.trim();
-                                    if !line.is_empty() {
-                                        eprintln!("[thera-backend:err] {line}");
+                                    for line in line.lines() {
+                                        let line = line.trim();
+                                        if !line.is_empty() {
+                                            eprintln!("[thera-backend:err] {line}");
+                                        }
                                     }
                                 }
                                 CommandEvent::Error(err) => {
                                     eprintln!("[thera-shell] sidecar error: {err}");
                                 }
                                 CommandEvent::Terminated(payload) => {
-                                    inner.on_terminated(payload.code, payload.signal);
+                                    me.on_terminated(payload.code, payload.signal);
                                     break;
                                 }
                                 _ => {}
@@ -175,12 +181,10 @@ impl Supervisor {
             Err(err) => self.on_spawn_failed(&err.to_string()),
         }
     }
-}
 
-impl Inner {
     /// Called when the sidecar's event stream ends (the process died).
-    fn on_terminated(&self, code: Option<i32>, signal: Option<i32>) {
-        // Take the child handle so `kill_child` on exit does not act on a dead pid.
+    fn on_terminated(self: &Arc<Self>, code: Option<i32>, signal: Option<i32>) {
+        // Drop the handle so an exit-time kill does not act on a dead pid.
         let _ = self.child.lock().unwrap().take();
 
         if *self.intent.lock().unwrap() == Intent::Stop {
@@ -200,81 +204,55 @@ impl Inner {
         *self.last_error.lock().unwrap() = Some(detail.clone());
 
         if failures > MAX_CONSECUTIVE_FAILURES {
-            hud::emit(&self.app, &HudEvent::state_only(HudState::Stopped));
-            hud::emit(&self.app, &HudEvent {
-                detail: Some("Agent Backend keeps crashing — giving up. Check logs.".into()),
-                ..HudEvent::state_only(HudState::Stopped)
-            });
+            hud::emit(
+                &self.app,
+                &HudEvent {
+                    detail: Some("Agent Backend keeps crashing — giving up. Check logs.".into()),
+                    ..HudEvent::state_only(HudState::Stopped)
+                },
+            );
             return;
         }
 
         // Surface the crash to the HUD, then respawn after a backoff.
-        hud::emit(&self.app, &HudEvent {
-            detail: Some(detail),
-            ..HudEvent::state_only(HudState::Stopped)
-        });
+        hud::emit(
+            &self.app,
+            &HudEvent {
+                detail: Some(detail),
+                ..HudEvent::state_only(HudState::Stopped)
+            },
+        );
 
         let backoff = backoff_for(failures);
-        let inner = self.shared_self();
+        let me = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
-            tokio_sleep(backoff).await;
-            if *inner.intent.lock().unwrap() != Intent::Stop {
-                inner.spawn_again();
+            sleep(backoff).await;
+            if *me.intent.lock().unwrap() != Intent::Stop {
+                me.restarts.fetch_add(1, Ordering::SeqCst);
+                me.clone().spawn();
             }
         });
     }
 
-    fn on_spawn_failed(&self, err: &str) {
+    fn on_spawn_failed(self: &Arc<Self>, err: &str) {
         let msg = format!("failed to start Agent Backend sidecar: {err}");
         eprintln!("[thera-shell] {msg}");
         *self.last_error.lock().unwrap() = Some(msg.clone());
-        hud::emit(&self.app, &HudEvent {
-            detail: Some(msg),
-            ..HudEvent::state_only(HudState::Stopped)
-        });
+        hud::emit(
+            &self.app,
+            &HudEvent {
+                detail: Some(msg),
+                ..HudEvent::state_only(HudState::Stopped)
+            },
+        );
     }
 
-    /// Re-spawn without owning a `Supervisor` handle. The event wiring is the
-    /// same as `Supervisor::spawn_once`, reached through the shared `Arc`.
-    fn spawn_again(&self) {
-        // Rebuild a Supervisor view purely to reuse spawn_once's logic.
-        // Cheap: it only clones the Arc.
-        let sup = Supervisor {
-            inner: self.shared_self(),
-        };
-        self.restarts.fetch_add(1, Ordering::SeqCst);
-        sup.spawn_once();
-    }
-
-    /// Clone the Arc from a `&Inner`. `Inner` is only ever stored inside an
-    /// `Arc`, so this reconstructs that view.
-    fn shared_self(&self) -> Arc<Inner> {
-        // Safety of this pattern: `Inner` is always allocated inside an `Arc`
-        // (see `Supervisor::start`). We recover the Arc by cloning through a
-        // raw pointer-free path: the `app` handle is stored in Tauri state, so
-        // we can fetch the supervisor and clone its Arc.
-        if let Some(sup) = self.app.try_state::<Supervisor>() {
-            return Arc::clone(&sup.inner);
+    fn kill_child(&self) {
+        if let Some(child) = self.child.lock().unwrap().take() {
+            if let Err(err) = child.kill() {
+                eprintln!("[thera-shell] failed to kill sidecar: {err}");
+            }
         }
-        // Fallback: should be unreachable, but avoids panicking in Drop paths.
-        // A fresh Arc would desynchronise state, so refuse and log.
-        eprintln!("[thera-shell] internal error: supervisor lost from app state");
-        Arc::new(Inner {
-            app: self.app.clone(),
-            child: Mutex::new(None),
-            restarts: AtomicU32::new(0),
-            consecutive_failures: AtomicU32::new(0),
-            started_at_ms: AtomicU64::new(0),
-            last_error: Mutex::new(None),
-            intent: Mutex::new(Intent::Stop),
-        })
-    }
-}
-
-impl Drop for Supervisor {
-    fn drop(&mut self) {
-        // Orderly shutdown: never leave an orphaned Agent Backend behind.
-        self.stop();
     }
 }
 
@@ -285,7 +263,7 @@ fn backoff_for(failures: u32) -> Duration {
 }
 
 /// Best-effort parse of one backend stdout line into a [`HudEvent`].
-/// Lines that are not JSON, or not a valid event, are silently ignored.
+/// Lines that are not JSON, or not a valid event, are ignored.
 fn parse_hud_event(line: &str) -> Option<HudEvent> {
     if !line.starts_with('{') {
         return None;
@@ -294,20 +272,16 @@ fn parse_hud_event(line: &str) -> Option<HudEvent> {
 }
 
 fn now_ms() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }
 
-/// Minimal async sleep without pulling in `tokio` directly as a dependency:
-/// Tauri's runtime exposes `spawn` but not `sleep`, so we spawn a blocking
-/// thread instead — the restart path is cold, so a thread is fine.
-async fn tokio_sleep(d: Duration) {
-    tauri::async_runtime::spawn_blocking(move || std::thread::sleep(d))
-        .await
-        .ok();
+/// Async sleep on the Tauri runtime. The restart path is cold, so parking a
+/// blocking thread is an acceptable, dependency-free sleep.
+async fn sleep(d: Duration) {
+    let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(d)).await;
 }
 
 /// Tauri command: report sidecar health to the HUD.
@@ -330,7 +304,8 @@ mod tests {
 
     #[test]
     fn parse_hud_event_accepts_contract_json_and_rejects_noise() {
-        let ev = parse_hud_event("{\"state\":\"executing\",\"step_index\":1,\"step_total\":3}").unwrap();
+        let ev =
+            parse_hud_event("{\"state\":\"executing\",\"step_index\":1,\"step_total\":3}").unwrap();
         assert_eq!(ev.state, HudState::Executing);
         assert_eq!(ev.step_index, Some(1));
         assert!(parse_hud_event("plain log line").is_none());
