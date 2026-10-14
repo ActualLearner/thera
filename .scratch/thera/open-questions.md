@@ -61,3 +61,7 @@ Source of truth for unresolved architecture/design questions. Move items to ADRs
 
 - When a P0/P1 question is answered, remove it from Open and add a one-line entry under "Resolved" with the decision date and the pointer (ADR/spec line). Update the referenced ADR/spec in the same commit.
 - Grilling rounds use this file as their frontier: every item here is a question we can ask without prerequisites; answered items push new questions outward.
+
+## Resolved 2026-10-14 (AM)
+
+- **GUI grounding → DOM vs vision**: Settled — four-step grounding resolver (CDP DOM → Chrome AX Tree → AT-SPI2 → EWMH) handles ~90-95% of cases without a screenshot. `screenshot` exists only as a Tier-2-only tool and is the last option. Deferred to the end of the build.
