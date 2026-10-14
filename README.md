@@ -4,10 +4,11 @@
 
 [![Personal AI Track](https://img.shields.io/badge/Track-Personal%20AI-614EFA)](https://nebiusglobalaihackathon.devpost.com)
 [![Nebius x NVIDIA](https://img.shields.io/badge/Built%20on-Nebius%20Token%20Factory%20%2B%20NVIDIA%20Nemotron-76B900)](https://nebius.com)
-[![License: MIT](https://img.shields.io/badge/License-MIT-black)](LICENSE)
+[![License: Proprietary](https://img.shields.io/badge/License-Proprietary-black)](LICENSE)
 [![Linux](https://img.shields.io/badge/Platform-Linux%20(X11)-FCC624?logo=linux&logoColor=black)](https://github.com/ActualLearner/thera)
 
-**Deadline:** Nebius x NVIDIA Global AI Hackathon — Oct 30, 2026
+**Product:** Private beta · Linux-first · [thera.sh](https://thera.sh) · Contact: hello@thera.sh
+**Hackathon:** Nebius x NVIDIA Global AI Hackathon — Personal AI Track — Deadline Oct 30, 2026
 
 ---
 
@@ -69,11 +70,11 @@ Mic 🎙 → Parakeet (STT, Nebius) → Tier 1 Nano (ActionSequence JSON)
 - **Desktop Shell** — Tauri + WebKitGTK, system tray + floating HUD
 - **Agent Backend** — Python sidecar (audio, wake word `openWakeWord`, planning, memory)
 - **Memory** — `PC Memory` (always sent) + `Compact Summary` + `Live Window` (flushed at 50% context) + `Long-Term Store` (SQLite+vector, `memory_search` only)
-- **Stack** — NVIDIA Parakeet + Nemotron-Nano/Super/Ultra via Nebius Token Factory + Tavily (bonus prize)
+- **Stack** — NVIDIA Parakeet + Nemotron-Nano/Super/Ultra via Nebius Token Factory + Tavily
 
 > Full language and decisions: [`CONTEXT.md`](CONTEXT.md) · [`docs/adr/`](docs/adr/) · [PRD](.scratch/thera/spec.md)
 
-## 🚀 Quick start
+## 🚀 Quick start (private beta)
 
 ```bash
 # prerequisites: Rust, Node, Python 3.11+, Linux (X11)
@@ -90,10 +91,12 @@ npm run tauri dev
 
 > **Nebius setup:** Set `NEBIUS_API_KEY` and `TAVILY_API_KEY` in `.env`. See [`.env.example`](.env.example).
 
-## 📦 Project status
+## 💼 Commercial
 
-Hackathon build — `main` is the submission branch. Spec and ADRs are the source of truth; see [`.scratch/thera/open-questions.md`](.scratch/thera/open-questions.md) for the current frontier.
+Thera is **proprietary**. No open-source license is granted. Commercial use, hosting, or resale requires a paid license. For evaluation during the hackathon review period, access is granted to reviewers on request. Contact **hello@thera.sh** for beta and licensing.
+
+Roadmap: paid desktop license → team/org plan → optional cloud sync. Pricing TBA after private beta.
 
 ## 📄 License
 
-MIT — see [LICENSE](LICENSE).
+Proprietary — see [LICENSE](LICENSE). All rights reserved.
