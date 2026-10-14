@@ -1,0 +1,119 @@
+"""Executor: single-threaded runner over an ActionSequence.
+
+Runs steps in order against an OSController, collecting StepResults, and stops
+on the first failed step (CONTEXT.md: "On any non-zero exit, yields to
+Escalation Engine"). Tier 2 is deliberately not built here — a failure is
+reported, not repaired.
+
+The Executor does not import any concrete OSController; it depends only on the
+`OSController` Protocol from contracts.py.
+"""
+
+from __future__ import annotations
+
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import Callable
+
+from thera.contracts import ActionSequence, OSController, Step, StepResult
+
+
+@dataclass(frozen=True)
+class ExecutionReport:
+    """Everything downstream needs to know about one run.
+
+    `failed_step` is the step that stopped the sequence, or None when the whole
+    sequence ran clean. Tier 2 will consume this; ticket 1 only reports it.
+    """
+
+    results: list[StepResult]
+    succeeded: bool
+    failed_step: Step | None
+    total_ms: float
+
+
+#: Fires before each step reaches the controller: (index, step, timestamp).
+StepHook = Callable[[int, Step, float], None]
+
+
+class Executor:
+    """Runs one ActionSequence at a time.
+
+    `on_step` fires immediately before each step is dispatched. `on_first_dispatch`
+    is the subset that fires only for index 0 — that instant is the
+    "first-action dispatch" measurement in the latency budget.
+    """
+
+    def __init__(
+        self,
+        controller: OSController,
+        on_first_dispatch: Callable[[float], None] | None = None,
+        on_step: StepHook | None = None,
+    ) -> None:
+        self._controller = controller
+        self._on_first_dispatch = on_first_dispatch
+        self._on_step = on_step
+
+    def run(self, sequence: ActionSequence) -> list[StepResult]:
+        """Execute steps in order; stop at the first failure."""
+        return self.run_with_report(sequence).results
+
+    @contextmanager
+    def hooks(
+        self,
+        on_first_dispatch: Callable[[float], None] | None = None,
+        on_step: StepHook | None = None,
+    ):
+        """Temporarily layer hooks for one run, restoring them afterwards.
+
+        The Pipeline uses this to observe dispatch order without reaching into
+        executor internals. Nested hooks chain rather than replace.
+        """
+        prev_first, prev_step = self._on_first_dispatch, self._on_step
+
+        def _first(ts: float) -> None:
+            if prev_first is not None:
+                prev_first(ts)
+            if on_first_dispatch is not None:
+                on_first_dispatch(ts)
+
+        def _step(index: int, step: Step, ts: float) -> None:
+            if prev_step is not None:
+                prev_step(index, step, ts)
+            if on_step is not None:
+                on_step(index, step, ts)
+
+        self._on_first_dispatch = _first if (prev_first or on_first_dispatch) else None
+        self._on_step = _step if (prev_step or on_step) else None
+        try:
+            yield self
+        finally:
+            self._on_first_dispatch, self._on_step = prev_first, prev_step
+
+    def run_with_report(self, sequence: ActionSequence) -> ExecutionReport:
+        results: list[StepResult] = []
+        failed_step: Step | None = None
+        started = time.perf_counter()
+
+        for index, step in enumerate(sequence.steps):
+            timestamp = time.perf_counter()
+            if self._on_step is not None:
+                self._on_step(index, step, timestamp)
+            if index == 0 and self._on_first_dispatch is not None:
+                self._on_first_dispatch(timestamp)
+
+            result = self._controller.execute(step)
+            results.append(result)
+
+            if not result.ok:
+                failed_step = step
+                break
+
+        total_ms = (time.perf_counter() - started) * 1000.0
+        return ExecutionReport(
+            results=results,
+            succeeded=failed_step is None,
+            failed_step=failed_step,
+            total_ms=total_ms,
+        )

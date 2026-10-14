@@ -1,0 +1,160 @@
+"""Vertical slice orchestration (ticket 1).
+
+Wire-up: transcript -> Tier-1 plan -> execute -> HUD events, with the three
+latency instruments the ticket exists to measure:
+
+  * `stt`           — audio bytes to committed transcript
+  * `tier1_planning`— transcript to validated ActionSequence
+  * `first_action`  — request start to the first step reaching the OSController
+
+Everything is injected (STT, planner, executor, emit, log), so the whole slice
+runs with fakes. Tier 2, memory, grounding, and the HUD UI are out of scope:
+failures are reported, not repaired, and HUD events are handed to `emit`.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import Callable, Protocol
+
+from thera.contracts import ActionSequence, HudEvent, HudState, StepResult
+from thera.execution.executor import Executor
+from thera.latency import LatencyBreakdown, LogRecord, emit_latency
+
+
+class _STT(Protocol):
+    def transcribe(self, audio: bytes) -> str: ...
+
+
+class _Planner(Protocol):
+    def plan(self, transcript: str, pc_profile: dict | None = None) -> ActionSequence: ...
+
+
+Emit = Callable[[HudEvent], None]
+Log = Callable[[LogRecord], None]
+
+
+@dataclass(frozen=True)
+class PipelineResult:
+    transcript: str
+    sequence: ActionSequence
+    results: list[StepResult]
+    succeeded: bool
+    latency: LatencyBreakdown
+    error: str | None = None
+
+
+class Pipeline:
+    """The thinnest end-to-end path: one utterance, one sequence, one report."""
+
+    def __init__(
+        self,
+        stt: _STT,
+        planner: _Planner,
+        executor: Executor,
+        emit: Emit | None = None,
+        log: Log | None = None,
+        pc_profile: dict | None = None,
+    ) -> None:
+        self._stt = stt
+        self._planner = planner
+        self._executor = executor
+        self._emit = emit or (lambda _event: None)
+        self._log = log
+        self._pc_profile = pc_profile
+
+    # -- public API --------------------------------------------------------
+
+    def handle_utterance(self, audio: bytes) -> PipelineResult:
+        request_start = time.perf_counter()
+
+        # 1. STT -----------------------------------------------------------
+        stt_start = time.perf_counter()
+        transcript = self._stt.transcribe(audio)
+        stt_ms = (time.perf_counter() - stt_start) * 1000.0
+        self._emit_latency("stt", stt_ms)
+
+        self._emit(HudEvent(state=HudState.LISTENING, transcript=transcript))
+
+        # 2. Tier-1 planning ----------------------------------------------
+        plan_start = time.perf_counter()
+        try:
+            sequence = self._planner.plan(transcript, self._pc_profile)
+        except Exception as exc:
+            planning_ms = (time.perf_counter() - plan_start) * 1000.0
+            self._emit_latency("tier1_planning", planning_ms, error=type(exc).__name__)
+            # No escalation in ticket 1: report and stop.
+            self._emit(HudEvent(state=HudState.STOPPED, detail=str(exc)))
+            return PipelineResult(
+                transcript=transcript,
+                sequence=ActionSequence(steps=[]),
+                results=[],
+                succeeded=False,
+                latency=LatencyBreakdown(
+                    stt_ms=stt_ms,
+                    planning_ms=planning_ms,
+                    first_action_ms=planning_ms,
+                    total_ms=(time.perf_counter() - request_start) * 1000.0,
+                ),
+                error=str(exc),
+            )
+        planning_ms = (time.perf_counter() - plan_start) * 1000.0
+        self._emit_latency("tier1_planning", planning_ms)
+
+        # 3. Execution -----------------------------------------------------
+        # `first_action` measures from request start to first dispatch, so it
+        # captures the whole pre-action budget (STT + planning + overhead).
+        first_action_box: list[float] = []
+        total_steps = len(sequence.steps)
+
+        def _on_first_dispatch(dispatch_ts: float) -> None:
+            first_action_box.append(dispatch_ts)
+
+        def _on_step(index: int, _step, _ts: float) -> None:
+            # index is 0-based; HUD wants 1-based progress.
+            self._emit(
+                HudEvent(
+                    state=HudState.EXECUTING,
+                    step_index=index + 1,
+                    step_total=total_steps,
+                )
+            )
+
+        with self._executor.hooks(
+            on_first_dispatch=_on_first_dispatch, on_step=_on_step
+        ):
+            report = self._executor.run_with_report(sequence)
+
+        if first_action_box:
+            first_action_ms = (first_action_box[0] - request_start) * 1000.0
+        else:
+            first_action_ms = (time.perf_counter() - request_start) * 1000.0
+        self._emit_latency("first_action", first_action_ms)
+
+        total_ms = (time.perf_counter() - request_start) * 1000.0
+        self._emit_latency("total", total_ms, succeeded=report.succeeded)
+
+        if report.succeeded:
+            self._emit(HudEvent(state=HudState.DONE))
+        else:
+            detail = report.results[-1].stderr if report.results else "no steps ran"
+            self._emit(HudEvent(state=HudState.STOPPED, detail=detail))
+
+        return PipelineResult(
+            transcript=transcript,
+            sequence=sequence,
+            results=report.results,
+            succeeded=report.succeeded,
+            latency=LatencyBreakdown(
+                stt_ms=stt_ms,
+                planning_ms=planning_ms,
+                first_action_ms=first_action_ms,
+                total_ms=total_ms,
+            ),
+        )
+
+    # -- internals ---------------------------------------------------------
+
+    def _emit_latency(self, stage: str, ms: float, **fields) -> None:
+        emit_latency(stage, ms, sink=self._log, **fields)
