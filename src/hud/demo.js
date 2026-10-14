@@ -1,0 +1,81 @@
+/**
+ * Thera HUD — demo script.
+ *
+ * A canned HudEvent sequence used by demo mode so the HUD can be exercised in a
+ * browser with no Agent Backend running. The shape of every event matches
+ * `HudEvent` in backend/thera/contracts.py.
+ *
+ * Sequence: listening → executing (1/3) → executing (2/3) → trying_again →
+ * executing (3/3) → done. This is the exact story ticket 02 asks to be
+ * verifiable offline.
+ */
+
+/**
+ * @typedef {object} CannedEvent
+ * @property {import('./reduce.js').HudStateValue} state
+ * @property {string} [transcript]
+ * @property {number} [step_index]
+ * @property {number} [step_total]
+ * @property {string} [detail]
+ * @property {number} delayMs  How long to wait before emitting, for replay.
+ */
+
+/** @type {CannedEvent[]} */
+export const DEMO_EVENTS = [
+  {
+    delayMs: 400,
+    state: 'listening',
+    transcript: 'open Chrome to YouTube and play my channel',
+  },
+  {
+    delayMs: 600,
+    state: 'executing',
+    step_index: 1,
+    step_total: 3,
+    detail: 'xdg-open https://youtube.com/@mychannel',
+  },
+  {
+    delayMs: 700,
+    state: 'executing',
+    step_index: 2,
+    step_total: 3,
+    detail: 'bash spotify',
+  },
+  {
+    delayMs: 900,
+    state: 'trying_again',
+    detail: 'spotify exited 127 (command not found) — Tier 2 is replanning',
+  },
+  {
+    delayMs: 1100,
+    state: 'executing',
+    step_index: 3,
+    step_total: 3,
+    detail: 'bash flatpak run com.spotify.Client',
+  },
+  {
+    delayMs: 700,
+    state: 'done',
+    detail: 'All steps completed',
+  },
+];
+
+/**
+ * Replay the demo script, invoking `onEvent` for each canned event after its
+ * delay. Returns a cancel function. Delays are compressed by `speed`.
+ *
+ * @param {(ev: CannedEvent) => void} onEvent
+ * @param {{speed?: number, setTimeoutImpl?: typeof setTimeout}} [opts]
+ * @returns {() => void}
+ */
+export function replayDemo(onEvent, opts = {}) {
+  const speed = opts.speed ?? 1;
+  const setT = opts.setTimeoutImpl ?? setTimeout;
+  const timers = [];
+  let elapsed = 0;
+  for (const ev of DEMO_EVENTS) {
+    elapsed += ev.delayMs / speed;
+    timers.push(setT(() => onEvent(ev), elapsed));
+  }
+  return () => timers.forEach(clearTimeout);
+}
