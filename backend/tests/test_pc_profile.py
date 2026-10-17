@@ -311,6 +311,17 @@ def test_boot_returns_the_profile_even_when_persistence_fails(tmp_path):
     assert load_pc_profile(path) is None  # nothing usable was written
 
 
+def test_failed_boot_write_leaves_no_tmp_litter(tmp_path):
+    """Best-effort persistence must not leave a .tmp sibling behind."""
+    path = tmp_path / ".thera" / "pc_profile.json"
+    path.mkdir(parents=True)
+
+    boot_pc_profile(path=path, builder=lambda: PcProfile(session_type="x11"))
+
+    assert load_pc_profile(path) is None
+    assert not (path.parent / "pc_profile.json.tmp").exists()
+
+
 # --------------------------------------------------------------------------
 # .desktop XDG precedence: a later NoDisplay file HIDES the earlier one
 # --------------------------------------------------------------------------

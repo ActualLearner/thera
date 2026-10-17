@@ -245,6 +245,12 @@ def test_known_binaries_snapshot_answers_negatives_definitively():
     assert probe.probe("gedit").profile.has_cli is False
 
 
+def test_known_binaries_match_case_insensitively():
+    """App names casefold everywhere in this layer; the snapshot must too."""
+    assert _probe(cli_lookup=None, known_binaries=["Spotify"]).probe("spotify").profile.has_cli is True
+    assert _probe(cli_lookup=None, known_binaries=["spotify"]).probe("Spotify").profile.has_cli is True
+
+
 # --------------------------------------------------------------------------
 # Module-level convenience
 # --------------------------------------------------------------------------

@@ -414,13 +414,19 @@ def write_pc_profile(profile: PcProfile, path: Path | None = None) -> Path:
     """Write the profile as JSON, creating parent directories as needed.
 
     Writes to a sibling temp file then renames, so a crash mid-write cannot
-    leave a truncated profile that the next boot would fail to parse.
+    leave a truncated profile that the next boot would fail to parse. If the
+    rename itself fails, the temp file is unlinked: cleanup is best-effort,
+    like the write, so a blocked target leaves no ``.tmp`` litter behind.
     """
     target = path if path is not None else default_profile_path()
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")
     tmp.write_text(json.dumps(profile.to_dict(), indent=2), encoding="utf-8")
-    os.replace(tmp, target)
+    try:
+        os.replace(tmp, target)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
     return target
 
 

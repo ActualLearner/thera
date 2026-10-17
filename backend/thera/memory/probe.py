@@ -97,7 +97,12 @@ class CapabilityProbe:
         self._a11y_available = a11y_available or self._default_a11y_available
         self._canvas_probe = canvas_probe or self._default_canvas_probe
         self._cli_lookup = cli_lookup
-        self._known_binaries = set(known_binaries) if known_binaries is not None else None
+        # App names casefold everywhere in this layer (CapabilityStore,
+        # PcProfile.find_app), and this snapshot is authoritative — a case
+        # mismatch must not persist a false "no CLI".
+        self._known_binaries = (
+            {b.casefold() for b in known_binaries} if known_binaries is not None else None
+        )
 
     # -- the probe ---------------------------------------------------------
 
@@ -213,11 +218,12 @@ class CapabilityProbe:
         ``known_binaries`` (e.g. ``PcProfile.path_binaries``) is an
         authoritative snapshot when supplied: presence and absence are both
         definitive answers, so it decides — ``None`` never leaves it here.
+        Matching casefolds, like every other app-name lookup in this layer.
         ``cli_lookup`` is only consulted when no snapshot was given, and it
         alone may return ``None`` (unknown).
         """
         if self._known_binaries is not None:
-            return app in self._known_binaries
+            return app.casefold() in self._known_binaries
         if self._cli_lookup is None:
             return None
         try:
