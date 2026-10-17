@@ -15,7 +15,7 @@ limits. **All stopped work is committed to its branch** — nothing is lost.
 |---|---|---|---|---|
 | 2 — Tauri shell | `a8c9e74a3916c9172` | `feat/ticket-02-tauri-shell` | `cbedb48` | Rust modules written (hud/ipc/lib/main/tray/sidecar), `src/hud`, `package.json`. Build not verified. |
 | 3 — Classifier client | `a4c2389e93182c4fb` | `feat/ticket-03-classifier-client` | `3e90f1f` | **NO ARTIFACTS.** Branch is identical to main. Still in the research phase — nothing to lose, restart from scratch. |
-| 4 — PC Profile | `a370f66c44b6b87a2` | `feat/ticket-04-pc-profile` | `cebf5ef` | `pc_profile.py`, `capabilities.py`, `probe.py` + 4 test files committed. Test pass state unknown. |
+| 4 — PC Profile | `a370f66c44b6b87a2` | `feat/ticket-04-pc-profile` | `cebf5ef` | **RESUMED 2026-10-17, completed by the main agent** — boot build (`boot_pc_profile`) + lazy-probe service (`CapabilityService`) added on top of the committed WIP; 151 tests passing; PR pending. |
 
 ## How to resume
 
