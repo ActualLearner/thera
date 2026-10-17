@@ -15,10 +15,13 @@ ask. It answers three questions about a running app:
     a11y is the case the Vision Gate exists for.
 
 Cost discipline is the design constraint. The rungs are ordered cheapest-and-
-most-decisive first and short-circuit:
+most-decisive first and short-circuit where the answer is *decisive*:
 
-* DOM reachable -> ``has_dom`` decided; canvas is never probed.
-* no DOM + canvas -> decisive; AT-SPI2 is never queried.
+* DOM reachable -> ``has_dom`` decided; canvas is never probed (a webview
+  cannot be a canvas app).
+* no DOM + canvas -> canvas decided (and keying); the AT-SPI2 rung is still
+  asked, because the vision gate is canvas + no DOM + **no a11y** and a
+  canvas app can expose an accessible tree.
 
 Every backend is an injectable callable. The defaults try the real thing and
 **fail soft**: no browser, no a11y bus, no X11 means ``False`` plus a recorded
@@ -134,16 +137,19 @@ class CapabilityProbe:
                 reasons=reasons,
             )
 
-        # Rung 2: cheap canvas query. A canvas surface is decisive enough to
-        # skip the AT-SPI2 round trip entirely.
+        # Rung 2: cheap canvas query. Canvas, with no DOM above, also decides
+        # the *keying* — but the a11y rung is still asked, because the vision
+        # gate is canvas + no DOM + no a11y, and a canvas app can expose an
+        # AT-SPI2 tree that would wrongly gate it behind vision if guessed.
         is_canvas = self._safe_bool(self._canvas_probe, app, "canvas", reasons)
         if is_canvas:
             reasons.append("draws to an unbuffered surface; no DOM to query")
+            has_a11y = self._safe_bool(self._a11y_available, app, "a11y", reasons)
             return self._finish(
                 app,
                 has_cli=has_cli,
                 has_dom=False,
-                has_a11y=False,
+                has_a11y=has_a11y,
                 is_canvas=True,
                 keyed_by=keyed_by or "version",
                 reasons=reasons,
@@ -202,9 +208,16 @@ class CapabilityProbe:
             return False
 
     def _safe_cli(self, app: str, reasons: list[str]) -> bool | None:
+        """CLI capability from the best available authority.
+
+        ``known_binaries`` (e.g. ``PcProfile.path_binaries``) is an
+        authoritative snapshot when supplied: presence and absence are both
+        definitive answers, so it decides — ``None`` never leaves it here.
+        ``cli_lookup`` is only consulted when no snapshot was given, and it
+        alone may return ``None`` (unknown).
+        """
         if self._known_binaries is not None:
-            if app in self._known_binaries:
-                return True
+            return app in self._known_binaries
         if self._cli_lookup is None:
             return None
         try:

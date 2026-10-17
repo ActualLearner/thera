@@ -62,8 +62,17 @@ def test_profile_feeds_probe_cli_detection_and_store_persists(tmp_path):
 
 def test_canvas_app_from_fixtures_is_flagged_vision_required(tmp_path):
     result = CapabilityProbe(
-        cdp_reachable=lambda app: False,
+        a11y_available=lambda app: False,
         canvas_probe=lambda app: True,
-        a11y_available=lambda app: True,  # must not be consulted
+        cdp_reachable=lambda app: False,
     ).probe("figma")
+    # The gate is canvas + no DOM + no a11y — each leg measured, none guessed.
     assert result.vision_required is True
+
+    accessible_canvas = CapabilityProbe(
+        a11y_available=lambda app: True,
+        canvas_probe=lambda app: True,
+        cdp_reachable=lambda app: False,
+    ).probe("figma")
+    # An accessible tree rescues the app from the vision gate.
+    assert accessible_canvas.vision_required is False

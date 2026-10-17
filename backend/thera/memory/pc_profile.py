@@ -174,7 +174,7 @@ class PcProfile:
 def parse_desktop_file(text: str) -> DesktopApp | None:
     """Parse the ``[Desktop Entry]`` group of a ``.desktop`` file.
 
-    Returns ``None`` when the file is not a launchers we can use: no
+    Returns ``None`` when the file is not a launcher we can use: no
     ``[Desktop Entry]`` group, a ``Type`` other than ``Application``, or no
     ``Exec``. Localised ``Name[xx]`` keys are ignored in favour of the plain
     ``Name``. Keys in other groups (e.g. ``[Desktop Action ...]``) are skipped

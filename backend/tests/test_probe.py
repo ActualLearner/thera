@@ -69,15 +69,37 @@ def test_native_a11y_app_reports_a11y_without_dom():
 
 
 def test_canvas_app_short_circuits_before_a11y_query():
-    calls = []
+    """Canvas decides *canvas*, but never a11y — the rung is still asked.
+
+    The vision gate is canvas + no DOM + no a11y (ADR-0006), so a canvas app
+    with an accessible tree must NOT be vision-gated; has_a11y has to come
+    from the rung, not from the canvas answer.
+    """
+    a11y_calls = []
     probe = _probe(
         cdp_reachable=lambda app: False,
         canvas_probe=lambda app: True,
-        a11y_available=lambda app: calls.append(app) or True,
+        a11y_available=lambda app: a11y_calls.append(app) or False,
     )
-    probe.probe("figma")
-    # Canvas + no DOM is decisive; AT-SPI2 must not be touched.
-    assert calls == []
+    result = probe.probe("figma")
+
+    assert a11y_calls == ["figma"]  # the rung ran; the negative is its answer
+    assert result.profile.is_canvas is True
+    assert result.profile.has_a11y is False
+    assert result.vision_required is True
+
+
+def test_canvas_app_with_a11y_tree_is_not_vision_required():
+    probe = _probe(
+        cdp_reachable=lambda app: False,
+        canvas_probe=lambda app: True,
+        a11y_available=lambda app: True,
+    )
+    result = probe.probe("figma")
+
+    assert result.profile.is_canvas is True
+    assert result.profile.has_a11y is True
+    assert result.vision_required is False  # the gate's exact definition
 
 
 def test_dom_present_short_circuits_before_canvas_probe():
@@ -210,6 +232,17 @@ def test_probe_records_cli_via_pc_profile_binary_check():
     probe = _probe(cli_lookup=lambda app: None, known_binaries=["spotify", "code"])
     result = probe.probe("spotify")
     assert result.profile.has_cli is True
+
+
+def test_known_binaries_snapshot_answers_negatives_definitively():
+    """The PATH scan is the authoritative snapshot: absence means no CLI.
+
+    ``False`` — not ``None`` — for anything not on the machine, or the
+    profile-backed probe would leave has_cli unknown forever for exactly
+    the apps the profile already ruled out.
+    """
+    probe = _probe(cli_lookup=None, known_binaries=["spotify", "code"])
+    assert probe.probe("gedit").profile.has_cli is False
 
 
 # --------------------------------------------------------------------------
