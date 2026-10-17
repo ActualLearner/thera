@@ -28,7 +28,9 @@ every failure mode — missing key, auth error, HTTP 4xx/5xx, timeout, network
 error, corrupt/unparseable body, unknown label — returns the neutral *safe*
 default (`InterruptLabel.IGNORE`, or `False` for completeness, which defers
 endpointing to the VAD floor) and logs the reason. Nothing here ever raises
-into app paths. The only fail-loud path is constructor misuse (ValueError).
+into app paths. The only fail-loud paths are constructor misuse and an
+unknown question key passed to `evaluate()` (a call-site bug, ValueError);
+the contract methods pass fixed keys and never raise.
 
 The HTTP client and the clock are injectable, so tests never touch the
 network and latency math is deterministic.
@@ -173,11 +175,13 @@ class JevClassifierClient:
         self._clock = clock
         self._http = http_client if http_client is not None else self._build_transport()
 
-    @staticmethod
-    def _build_transport() -> _HttpClient:
+    def _build_transport(self) -> _HttpClient:
+        """Real transport. Built *after* constructor validation, so the
+        validated `timeout` param actually reaches httpx (round-1 review MED:
+        it previously hardcoded the default, making the knob dead)."""
         import httpx
 
-        return httpx.Client(timeout=DEFAULT_CLASSIFIER_TIMEOUT_S)
+        return httpx.Client(timeout=self.timeout)
 
     # -- Frozen contract ----------------------------------------------------
 
@@ -224,6 +228,10 @@ class JevClassifierClient:
         call site that wants both answers at once packs them into one request
         instead of two round trips. Returns the raw answers map (empty on
         any degradation).
+
+        Raises ValueError only for an unknown question key — a call-site bug,
+        never a data/degradation path. The frozen contract methods never
+        raise: they pass fixed question keys and degrade.
         """
         return self._evaluate(transcript, question_keys).raw_answers()
 
@@ -244,8 +252,17 @@ class JevClassifierClient:
             return dict(self.per_question)
 
     def _evaluate(self, state: str, question_keys: tuple[str, ...]) -> "JevClassifierClient._Evaluation":
-        """One HTTPS POST. Never raises; failures come back as a degraded
-        `_Evaluation` carrying the reason."""
+        """One HTTPS POST: request -> response -> JSON parse, latency covering
+        the whole window (round-1 review LOW 3 — the boundary now matches the
+        probe's `evaluate()` wall time).
+
+        Degrades, never raises, for *data and transport* failures: missing
+        key, transport exception, HTTP 4xx/5xx, unparseable body. The one
+        exception that can escape is ValueError for an unknown question key
+        (raised by `_question` before the network) — reachable only via
+        `evaluate()` with unchecked keys; the contract methods pass fixed
+        keys, so they never raise.
+        """
         if not self.api_key:
             reason = f"{ENV_API_KEY} is not set; classifier cannot call TypeSafe"
             logger.warning(reason)
@@ -274,15 +291,21 @@ class JevClassifierClient:
                 {}, reason, (self._clock() - start) * 1000.0
             )
 
-        latency_ms = (self._clock() - start) * 1000.0
-
         status = getattr(response, "status_code", 200)
         if status >= 400:
+            # Degrade before any parse; nothing further to include in the
+            # measured window.
+            latency_ms = (self._clock() - start) * 1000.0
             reason = f"classifier returned HTTP {status}"
             logger.warning(reason)
             return JevClassifierClient._Evaluation({}, reason, latency_ms)
 
+        # The measured window includes the response parse, not just the POST,
+        # so client-emitted latency records and the probe's `evaluate()` wall
+        # time measure the same boundary (round-1 review LOW 3).
         answers = self._extract_answers(response)
+        latency_ms = (self._clock() - start) * 1000.0
+
         if isinstance(answers, str):  # corrupt payload reason
             logger.warning(answers)
             return JevClassifierClient._Evaluation({}, answers, latency_ms)
@@ -375,7 +398,9 @@ class JevClassifierClient:
         if not isinstance(answer, dict):
             reason = f"answer for '{INTERRUPT_QUESTION}' missing or not an object"
             self._warn(reason)
-            return InterruptVerdict(InterruptLabel.IGNORE, degraded_reason=reason)
+            return InterruptVerdict(
+                InterruptLabel.IGNORE, latency_ms, degraded_reason=reason
+            )
 
         if answer.get("type") != "choice":
             reason = (
@@ -383,7 +408,9 @@ class JevClassifierClient:
                 f"{answer.get('type')!r}"
             )
             self._warn(reason)
-            return InterruptVerdict(InterruptLabel.IGNORE, degraded_reason=reason)
+            return InterruptVerdict(
+                InterruptLabel.IGNORE, latency_ms, degraded_reason=reason
+            )
 
         choice = answer.get("choice")
         if not isinstance(choice, str) or choice not in {label.value for label in InterruptLabel}:

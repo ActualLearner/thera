@@ -37,11 +37,17 @@ from thera.contracts import InterruptLabel
 
 
 class FakeResponse:
-    def __init__(self, status_code: int, payload: dict | str) -> None:
+    def __init__(self, status_code: int, payload: dict | str, json_hook=None) -> None:
         self.status_code = status_code
         self._payload = payload
+        # Optional callable run inside json() — used to burn fake-clock ticks
+        # so a test can observe exactly which operations sit inside the
+        # client's measured latency window.
+        self._json_hook = json_hook
 
     def json(self) -> dict:
+        if self._json_hook is not None:
+            self._json_hook()
         if isinstance(self._payload, str):
             raise ValueError(f"not JSON: {self._payload}")
         return self._payload
@@ -224,9 +230,38 @@ def test_transport_seam_keeps_tests_network_free() -> None:
     client = _client(http_client=http)
     client.classify_interrupt("stop")
     assert len(http.calls) == 1
-    # The default timeout is the documented accelerator cap, reachable for
-    # tuning by injection — not network-dependent.
-    assert DEFAULT_CLASSIFIER_TIMEOUT_S == 2.0
+
+
+def test_custom_timeout_reaches_the_real_transport() -> None:
+    """Round-1 review MED: the timeout knob used to be dead — the built
+    transport hardcoded the default. A custom value must reach httpx."""
+    client = JevClassifierClient(timeout=5.0, api_key="k")
+    try:
+        assert client.timeout == 5.0
+        assert client._http.timeout.connect == pytest.approx(5.0)
+    finally:
+        client._http.close()
+
+
+def test_default_timeout_is_the_documented_cap() -> None:
+    """Without a custom value the built transport carries the 2s cap."""
+    client = JevClassifierClient(api_key="k")
+    try:
+        assert client._http.timeout.connect == pytest.approx(
+            DEFAULT_CLASSIFIER_TIMEOUT_S
+        )
+    finally:
+        client._http.close()
+
+
+def test_all_timeout_fields_follow_the_custom_value() -> None:
+    """httpx expands a scalar timeout across connect/read/write/pool."""
+    client = JevClassifierClient(timeout=1.5, api_key="k")
+    try:
+        for field in ("connect", "read", "write", "pool"):
+            assert getattr(client._http.timeout, field) == pytest.approx(1.5)
+    finally:
+        client._http.close()
 
 
 # --------------------------------------------------------------------------
@@ -400,15 +435,72 @@ def test_unknown_question_key_raises_value_error() -> None:
 
 
 def test_latency_computed_from_injected_clock() -> None:
-    """Fake monotonic clock: each read advances 5ms; a call reads start+end,
-    so the measured latency is deterministic."""
+    """Fake monotonic clock: each read advances 5ms; a happy call reads
+    start + freeze, so the measured latency is deterministic."""
     http = FakeHttpClient(_answers_response(interrupt=_choice_answer("steer")))
     clock = FakeClock(step_ms=5.0)
-    client = _client(http, clock=clock, api_key="k")
+    client = _client(http_client=http, clock=clock, api_key="k")
 
     verdict = client.classify_interrupt_detailed("use firefox")
+    assert verdict.label is InterruptLabel.STEER
+    assert verdict.degraded is False
     assert verdict.latency_ms == pytest.approx(5.0)  # exactly one tick apart
     assert math.isfinite(verdict.latency_ms)
+
+
+def test_latency_window_includes_the_response_parse() -> None:
+    """Round-1 review LOW 3: the measured window covers POST *and* the JSON
+    parse, matching the probe's `evaluate()` wall-time boundary.
+
+    Discriminates consciously: json() burns one fake-clock tick (5ms) and the
+    freeze happens after parse, so expect 2 ticks = 10ms. If the freeze were
+    moved back before the parse (the old boundary), this measures 5ms and
+    the test fails."""
+    clock = FakeClock(step_ms=5.0)
+    response = FakeResponse(
+        200,
+        {
+            "model": "jev-1.13.0",
+            "answers": {INTERRUPT_QUESTION: _choice_answer("steer")},
+            "usage": {"input_tokens": 300, "output_tokens": 30},
+        },
+        json_hook=clock,  # FakeResponse.json() reads the injected clock once
+    )
+    client = JevClassifierClient(
+        http_client=FakeHttpClient(response), clock=clock, api_key="k"
+    )
+    verdict = client.classify_interrupt_detailed("use firefox")
+    assert verdict.latency_ms == pytest.approx(10.0)
+    assert verdict.degraded is False
+
+
+def test_degraded_http_verdict_still_carries_measured_latency() -> None:
+    """A 5xx degrade freezes after the status check — finite and non-zero."""
+    clock = FakeClock(step_ms=7.0)
+    client = JevClassifierClient(
+        http_client=FakeHttpClient(FakeResponse(503, {"error": "unavailable"})),
+        clock=clock,
+        api_key="k",
+    )
+    verdict = client.classify_interrupt_detailed("stop")
+    assert verdict.degraded is True
+    assert verdict.latency_ms == pytest.approx(7.0)
+
+
+def test_corrupt_answer_verdicts_carry_measured_latency() -> None:
+    """Round-1 review LOW 2: the interrupt degradation branches must not
+    emit latency 0.0 for real round trips."""
+    unknown_label = _client(_answers_response(interrupt=_choice_answer("amend")))
+    missing_answer = _client(
+        _answers_response(complete=_noul_answer(0.9))  # no 'interrupt' answer
+    )
+    wrong_type = _client(
+        _answers_response(interrupt={"type": "score", "score": 1.0})
+    )
+    for client in (unknown_label, missing_answer, wrong_type):
+        verdict = client.classify_interrupt_detailed("stop")
+        assert verdict.degraded is True
+        assert verdict.latency_ms == pytest.approx(5.0), verdict.degraded_reason
 
 
 def test_clock_used_from_constructor_arg() -> None:
