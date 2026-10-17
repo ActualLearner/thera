@@ -76,3 +76,4 @@ Source of truth for unresolved architecture/design questions. Move items to ADRs
 ## Newly on the critical path (milestone 1)
 
 - **Hosted classifier provider selection** — now blocks both the interrupt classifier AND endpointing. Pick one this week. Candidates to survey: post-Jev intent classifiers with free tiers, HF-hosted small sequence classifiers, GLiNER-style zero-shot, small structured-output SLMs.
+- **Planner-confidence dispatch threshold (opened 2026-10-15, Copilot review)** — `Pipeline` now refuses to dispatch any sequence with `confidence < min_confidence` (default `0.70`, provisional, reusing the RFC's abort/steer value; see `DEFAULT_MIN_CONFIDENCE` in `execution/pipeline.py`). The *value* is uncalibrated placeholder — real confidence distribution comes from ticket 03's hosted classifier. When Tier 2 escalation (ticket 06) lands, the hard stop below threshold should become a handoff.
