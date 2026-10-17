@@ -68,7 +68,10 @@ impl Supervisor {
                 child: Mutex::new(None),
                 restarts: AtomicU32::new(0),
                 consecutive_failures: AtomicU32::new(0),
-                started_at_ms: AtomicU64::new(0),
+                // Anchor uptime at construction so a first-spawn failure can
+                // never inherit a huge fake uptime; spawn() re-anchors per
+                // attempt.
+                started_at_ms: AtomicU64::new(now_ms()),
                 last_error: Mutex::new(None),
                 intent: Mutex::new(Intent::Run),
                 generation: AtomicU64::new(0),
@@ -188,10 +191,16 @@ impl Inner {
     /// an older child is stale by construction from this moment on.
     fn spawn(self: Arc<Self>) {
         let epoch = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        // Record the uptime anchor at SPAWN ATTEMPT time — success OR failure
+        // (review round 2). If it were only recorded on success, an
+        // attempted spawn that failed would inherit a stale anchor (epoch-0
+        // sentinel = ~1.8×10¹² "uptime"), the healthy-uptime reset would
+        // zero the allowance on every failure, and the supervisor would
+        // respawn every INITIAL_BACKOFF forever.
+        self.started_at_ms.store(now_ms(), Ordering::SeqCst);
         match self.app.shell().sidecar(SIDECAR_NAME) {
             Ok(cmd) => match cmd.spawn() {
                 Ok((mut rx, child)) => {
-                    self.started_at_ms.store(now_ms(), Ordering::SeqCst);
                     *self.child.lock().unwrap() = Some(child);
                     *self.last_error.lock().unwrap() = None;
                     eprintln!("[thera-shell] Agent Backend sidecar started (epoch {epoch})");
@@ -278,7 +287,10 @@ impl Inner {
     /// through [`death_plan`], surface it on the HUD, and schedule a bounded
     /// respawn if the plan says so. Used by unrequested deaths AND by spawn
     /// failures (a broken sidecar binary retries with backoff, then gives
-    /// up instead of spinning).
+    /// up instead of spinning). Uptime is anchored at spawn-ATTEMPT time
+    /// (see [`Inner::spawn`]), so a sidecar that never started successfully
+    /// accumulates failures like any short-lived one — the supervisor
+    /// never respawns forever.
     ///
     /// The respawn task re-checks both the intent AND the spawn epoch: if a
     /// `restart()` (or a newer failure handler) superseded this decision
@@ -514,6 +526,75 @@ mod tests {
             DeathPlan::Restart {
                 failures: MAX_CONSECUTIVE_FAILURES,
                 backoff: Duration::from_secs(8)
+            }
+        );
+    }
+
+    #[test]
+    fn five_consecutive_instant_spawn_failures_give_up() {
+        // Regression (review round 2): started_at_ms is recorded at SPAWN
+        // ATTEMPT time, so an attempted spawn that fails has a ~0 uptime and
+        // counts toward the allowance. With the old success-only recording,
+        // started_at_ms stayed at the epoch-0 sentinel (0 ms before the Unix
+        // epoch), uptime came out ~1.8×10¹² ms, the healthy-uptime reset
+        // zeroed the allowance on EVERY failure, and the supervisor span
+        // forever at the initial 500ms backoff. Chain: failures 1..5 each at
+        // ~0 uptime, with NO successful start in between (no reset):
+        let mut failures = 0u32;
+        let mut prev_backoff = Duration::ZERO;
+        let mut plan;
+        loop {
+            plan = death_plan(Duration::ZERO, failures);
+            match plan {
+                DeathPlan::Restart { failures: f, backoff } => {
+                    failures = f;
+                    // Backoff strictly grows attempt over attempt until the
+                    // give-up (documented doubling, starting at INITIAL).
+                    assert!(backoff > prev_backoff);
+                    prev_backoff = backoff;
+                }
+                DeathPlan::GiveUp => break,
+            }
+        }
+        // The loop gave up at the first attempt past the cap, not never.
+        assert_eq!(plan, DeathPlan::GiveUp);
+        assert_eq!(failures, MAX_CONSECUTIVE_FAILURES);
+        // And once given up, ONE more instant failure still says GiveUp —
+        // the decision never regresses from GiveUp back to respawning.
+        assert_eq!(
+            death_plan(Duration::ZERO, MAX_CONSECUTIVE_FAILURES),
+            DeathPlan::GiveUp
+        );
+    }
+
+    #[test]
+    fn a_healthy_run_between_failures_is_the_only_reset() {
+        // The allowance resets ONLY after a run that lasted HEALTHY_UPTIME.
+        // Two short-lived runs spaced by successful-looking short uptimes do
+        // not reset: each counts (1, 2 → on track for GiveUp).
+        let first = death_plan(Duration::from_secs(1), 0);
+        assert_eq!(
+            first,
+            DeathPlan::Restart {
+                failures: 1,
+                backoff: INITIAL_BACKOFF
+            }
+        );
+        let second = death_plan(Duration::from_secs(1), 1);
+        assert_eq!(
+            second,
+            DeathPlan::Restart {
+                failures: 2,
+                backoff: INITIAL_BACKOFF * 2
+            }
+        );
+        // Health threshold itself is inclusive: exactly HEALTHY_UPTIME buys
+        // a fresh allowance.
+        assert_eq!(
+            death_plan(HEALTHY_UPTIME, MAX_CONSECUTIVE_FAILURES),
+            DeathPlan::Restart {
+                failures: 1,
+                backoff: INITIAL_BACKOFF
             }
         );
     }

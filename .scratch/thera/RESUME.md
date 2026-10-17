@@ -14,7 +14,7 @@ Supersedes the 2026-10-14 rate-limit board. All files below verified against `ma
 
 | Ticket | Branch | Last commit | State |
 |---|---|---|---|
-| 2 — Tauri shell | `feat/ticket-02-tauri-shell` | merged main + verify | **Build verified** on headless Linux (cargo build/test 15, node --test 29). Tray + HUD + supervision + IPC + Deferred Queue panel implemented; reviewer HIGH/MEDIUM findings fixed (spawn epoch guard, single tray, fail-loud no-bridge). Ticket file updated. Ready for review/PR. |
+| 2 — Tauri shell | `feat/ticket-02-tauri-shell` | merged main + verify | **Build verified** on headless Linux (cargo build/test 17, node --test 29). Tray + HUD + supervision + IPC + Deferred Queue panel implemented; reviewer round-1 items + round-2 MEDIUM fixed (spawn epoch guard, attempt-time uptime anchor, single tray, fail-loud no-bridge). Ticket file updated. Ready for review/PR. |
 | 3 — Classifier client | `feat/ticket-03-classifier-client` | — | **No artifacts** (branch tip = old main base, 0 unique commits). Restart research from scratch; P0 open-questions #1, on the critical path. |
 | 6 — Grounding resolver | `feat/ticket-06-grounding-resolver` | `a15e214` | 1 commit, "CDP DOM, Chrome AX tree, EWMH". WIP-unknown — verify branch state before resuming. Blocked by 03 (`ClassifierClient` seam). |
 
