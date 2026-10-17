@@ -18,9 +18,10 @@ Without --audio the script asks the planner to use the transcript string
 directly and *skips* the STT leg, reporting it as `skipped` — it does not fake a
 latency number.
 
-The script never mutates system state destructively: it runs whatever the
-planner returns, so keep the utterance to safe, idempotent targets (opening a
-URL is the intended demo).
+The script never mutates system state destructively: like `Pipeline`, it
+refuses to dispatch sequences below `DEFAULT_MIN_CONFIDENCE`, and it runs
+without a real STT leg unless audio is supplied — keep the utterance to
+safe, idempotent targets (opening a URL is the intended demo).
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from thera.audio.stt import ParakeetConfig, StreamingSTT, StubParakeetTransport  # noqa: E402
 from thera.execution.executor import Executor  # noqa: E402
 from thera.execution.linux import LinuxController  # noqa: E402
+from thera.execution.pipeline import DEFAULT_MIN_CONFIDENCE  # noqa: E402
 from thera.planning.tier1 import PlannerError, Tier1Planner  # noqa: E402
 
 
@@ -139,6 +141,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.dry_run:
         print("\n--dry-run: not dispatching to the OS")
+    elif sequence.confidence < DEFAULT_MIN_CONFIDENCE:
+        # Same gate as Pipeline: a low-confidence guess must not reach the
+        # OS just because this is the diagnostic path.
+        print(
+            f"\nconfidence {sequence.confidence:.2f} below "
+            f"{DEFAULT_MIN_CONFIDENCE:.2f} — not dispatching (pipeline gate)"
+        )
     else:
         executor = Executor(controller, on_first_dispatch=_on_first_dispatch)
         report = executor.run_with_report(sequence)
