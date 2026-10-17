@@ -1,35 +1,33 @@
-# Agent resume sheet — paused for rate limits (2026-10-14)
+# Agent resume sheet (2026-10-17 refresh)
 
-Five agents were dispatched for milestone 1. Three were stopped to conserve rate
-limits. **All stopped work is committed to its branch** — nothing is lost.
+Supersedes the 2026-10-14 rate-limit board. All files below verified against `main` = `9f8bef6`, 189 backend tests passing.
 
-## Still running (2)
-| Ticket | Agent ID | Branch |
-|---|---|---|
-| 1 — Vertical slice | (live) | `feat/ticket-01-vertical-slice` |
-| 6 — Grounding resolver | (live) | `feat/ticket-06-grounding-resolver` |
+## Merged
 
-## Paused (3) — safe to resume
+| Ticket | PR | Squash commit | Notes |
+|---|---|---|---|
+| 0+1 — Contracts + vertical slice | #1 | `7b9e4de` | Milestone-1 tickets published |
+| 4 — PC Profile | #2 | `8750353` | 3 reviewer rounds (6 → 3 → 2 → none) |
+| 5 — Memory store | #3 | `9f8bef6` | 2 reviewer rounds → clean; 189 tests |
 
-| Ticket | Agent ID | Branch | Last commit | State on pause |
-|---|---|---|---|---|
-| 2 — Tauri shell | `a8c9e74a3916c9172` | `feat/ticket-02-tauri-shell` | `cbedb48` | Rust modules written (hud/ipc/lib/main/tray/sidecar), `src/hud`, `package.json`. Build not verified. |
-| 3 — Classifier client | `a4c2389e93182c4fb` | `feat/ticket-03-classifier-client` | `3e90f1f` | **NO ARTIFACTS.** Branch is identical to main. Still in the research phase — nothing to lose, restart from scratch. |
-| 4 — PC Profile | `a370f66c44b6b87a2` | `feat/ticket-04-pc-profile` | `cebf5ef` | **DONE — merged** (PR #2 squash-merge `8750353`, 2026-10-17). 3 reviewer rounds, 6 → 3 → 2 → none; 162 tests. Agent A's login trip not needed; finished by driver + same-model subagents. |
+## In progress / WIP branches (unmerged)
 
-## How to resume
+| Ticket | Branch | Last commit | State |
+|---|---|---|---|
+| 2 — Tauri shell | `feat/ticket-02-tauri-shell` | `cbedb48` | Rust modules + HUD, package.json. **Build never verified.** Next up. Resume via /implement against current main. |
+| 3 — Classifier client | `feat/ticket-03-classifier-client` | — | **No artifacts** (branch tip = old main base, 0 unique commits). Restart research from scratch; P0 open-questions #1, on the critical path. |
+| 6 — Grounding resolver | `feat/ticket-06-grounding-resolver` | `a15e214` | 1 commit, "CDP DOM, Chrome AX tree, EWMH". WIP-unknown — verify branch state before resuming. Blocked by 03 (`ClassifierClient` seam). |
 
-Send the agent a message with its Agent ID (SendMessage), or relaunch with the same
-prompt (below). Either way instruct it to **invoke /implement** and to first run
-`git checkout <its-branch>` and `git log --oneline -3` to see where it left off.
+## Housekeeping (2026-10-17)
 
-Resume prompt template:
-> Resume ticket N on branch `feat/ticket-NN-<slug>`. Your prior work is committed there
-> (last commit: <hash>). Run `git checkout <branch>`, review what exists, run the tests,
-> then invoke the /implement skill and finish the ticket. Do not touch other agents'
-> directories. Do not commit to main (branch-protected).
+- `feat/ticket-01-vertical-slice` + `feat/ticket-04-pc-profile` = pre-squash stale branches, `[gone]` upstreams, content already in `main` — safe to delete locally (not yet deleted).
+- `feat/ticket-05-memory-store` also stale post-squash — safe to delete locally.
+- Ticket-05 status updated this session (docs branch chore).
+- Standing merge authority in force (`docs/agents/agent-workflow.md` rule 4): squash-merge on reviewer greenlight or spiral.
 
-## Note on the shared working tree
+## Delegated pipeline
 
-All agents share one working directory (no worktrees). Uncommitted files from
-different tickets can interleave. **Commit your ticket's files before stopping.**
+1. Fresh subagent (`opencode/glm-5.3-flash-free`) runs **/implement**: checkout branch, TDD at pre-agreed seams, full suite, commit.
+2. Fresh/continued **reviewer** subagent runs delta review (`git diff origin/main...HEAD`, frozen-contract check mandatory).
+3. Driver verifies diff + suite itself before opening the PR.
+4. Squash-merge per standing authority. Keep merging one ticket at a time.
