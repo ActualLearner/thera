@@ -1,6 +1,6 @@
 # Agent resume sheet (2026-10-17 refresh)
 
-Supersedes the 2026-10-14 rate-limit board. All files below verified against `main` = `9f8bef6`, 189 backend tests passing.
+Supersedes the 2026-10-14 rate-limit board. All files below verified against `main` = `0aaf676`, suites green (backend pytest 189 · cargo 17 · node 29).
 
 ## Merged
 
@@ -9,6 +9,8 @@ Supersedes the 2026-10-14 rate-limit board. All files below verified against `ma
 | 0+1 — Contracts + vertical slice | #1 | `7b9e4de` | Milestone-1 tickets published |
 | 4 — PC Profile | #2 | `8750353` | 3 reviewer rounds (6 → 3 → 2 → none) |
 | 5 — Memory store | #3 | `9f8bef6` | 2 reviewer rounds → clean; 189 tests |
+| 5→4 bookkeeping | #4 | `77a3069` | Docs-only status chore |
+| 2 — Tauri shell | #5 | `0aaf676` | 3 reviewer rounds (7 findings → 1 → clean). Build verified headless: cargo 17 / node 29 / pytest 189. Honest caveat: GUI-runtime visuals code-path-verified only (no display on this box). |
 
 ## In progress / WIP branches (unmerged)
 
