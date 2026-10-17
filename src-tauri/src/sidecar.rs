@@ -4,7 +4,8 @@
 //!   - start the Python Agent Backend as a bundled sidecar
 //!   - restart it if it dies (with backoff, so a broken backend cannot spin)
 //!   - stop it cleanly when Thera exits
-//!   - forward its stdout/stderr onto the HUD log
+//!   - forward its stdout frames (JSON HudEvents / queue snapshots) to the
+//!     HUD channels; stderr and non-frame stdout go to the shell log only
 //!
 //! The sidecar is declared in `tauri.conf.json` under `bundle.externalBin` as
 //! `binaries/thera-backend`. Tauri resolves the platform-specific file
@@ -70,18 +71,27 @@ impl Supervisor {
                 started_at_ms: AtomicU64::new(0),
                 last_error: Mutex::new(None),
                 intent: Mutex::new(Intent::Run),
+                generation: AtomicU64::new(0),
             }),
         };
         sup.inner.clone().spawn();
         sup
     }
 
-    /// Kill the current child and start a fresh one (tray "Restart backend").
+    /// Kill the child, mark a fresh spawn epoch, and start a new one
+    /// (tray "Restart backend").
+    ///
+    /// The epoch is bumped BEFORE the kill so the old child's asynchronously
+    /// delivered Termination is already stale when it arrives: it becomes
+    /// bookkeeping-only and can neither clobber the new child's slot nor
+    /// count a spurious crash nor schedule a second respawn.
     pub fn restart(&self, app: &AppHandle) {
-        self.inner.kill_child();
-        *self.inner.intent.lock().unwrap() = Intent::Run;
-        self.inner.consecutive_failures.store(0, Ordering::SeqCst);
-        self.inner.restarts.fetch_add(1, Ordering::SeqCst);
+        let inner = &self.inner;
+        *inner.intent.lock().unwrap() = Intent::Run;
+        inner.generation.fetch_add(1, Ordering::SeqCst);
+        inner.kill_child();
+        inner.consecutive_failures.store(0, Ordering::SeqCst);
+        inner.restarts.fetch_add(1, Ordering::SeqCst);
         hud::emit(
             app,
             &HudEvent {
@@ -89,7 +99,7 @@ impl Supervisor {
                 ..HudEvent::state_only(HudState::Listening)
             },
         );
-        self.inner.clone().spawn();
+        inner.clone().spawn();
     }
 
     /// Send a [`BackendCommand`] to the sidecar's stdin (one JSON line).
@@ -149,6 +159,9 @@ struct Inner {
     started_at_ms: AtomicU64,
     last_error: Mutex<Option<String>>,
     intent: Mutex<Intent>,
+    /// Epoch of the current spawn attempt; bumped on every spawn/restart.
+    /// 0 means nothing has ever been spawned. See [`termination_action`].
+    generation: AtomicU64,
 }
 
 impl Inner {
@@ -170,14 +183,18 @@ impl Inner {
     }
 
     /// Spawn the sidecar once and wire its event stream into the HUD log.
+    ///
+    /// Claims a fresh epoch FIRST, so any Termination still in flight from
+    /// an older child is stale by construction from this moment on.
     fn spawn(self: Arc<Self>) {
+        let epoch = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         match self.app.shell().sidecar(SIDECAR_NAME) {
             Ok(cmd) => match cmd.spawn() {
                 Ok((mut rx, child)) => {
                     self.started_at_ms.store(now_ms(), Ordering::SeqCst);
                     *self.child.lock().unwrap() = Some(child);
                     *self.last_error.lock().unwrap() = None;
-                    eprintln!("[thera-shell] Agent Backend sidecar started");
+                    eprintln!("[thera-shell] Agent Backend sidecar started (epoch {epoch})");
 
                     let me = Arc::clone(&self);
                     tauri::async_runtime::spawn(async move {
@@ -205,7 +222,7 @@ impl Inner {
                                     eprintln!("[thera-shell] sidecar error: {err}");
                                 }
                                 Some(CommandEvent::Terminated(payload)) => {
-                                    me.on_terminated(payload.code, payload.signal);
+                                    me.on_terminated(epoch, payload.code, payload.signal);
                                     break;
                                 }
                                 None => {
@@ -214,7 +231,7 @@ impl Inner {
                                     // so supervision still restarts the
                                     // Agent Backend.
                                     eprintln!("[thera-shell] sidecar event stream closed");
-                                    me.on_terminated(None, None);
+                                    me.on_terminated(epoch, None, None);
                                     break;
                                 }
                                 _ => {}
@@ -222,14 +239,27 @@ impl Inner {
                         }
                     });
                 }
-                Err(err) => self.on_spawn_failed(&err.to_string()),
+                Err(err) => self.on_spawn_failed(epoch, &err.to_string()),
             },
-            Err(err) => self.on_spawn_failed(&err.to_string()),
+            Err(err) => self.on_spawn_failed(epoch, &err.to_string()),
         }
     }
 
-    /// Called when the sidecar's event stream ends (the process died).
-    fn on_terminated(self: &Arc<Self>, code: Option<i32>, signal: Option<i32>) {
+    /// Called when THIS epoch's sidecar event stream ends (the process died)
+    /// — or when a stale report arrives from a previous epoch, which is
+    /// bookkeeping-only.
+    fn on_terminated(self: &Arc<Self>, epoch: u64, code: Option<i32>, signal: Option<i32>) {
+        match termination_action(epoch, self.generation.load(Ordering::SeqCst)) {
+            TerminationAction::StaleIgnore => {
+                eprintln!(
+                    "[thera-shell] stale Termination for epoch {epoch} (current {}) — ignored",
+                    self.generation.load(Ordering::SeqCst)
+                );
+                return;
+            }
+            TerminationAction::HandleDeath => {}
+        }
+
         // Drop the handle so an exit-time kill does not act on a dead pid.
         let _ = self.child.lock().unwrap().take();
 
@@ -238,8 +268,27 @@ impl Inner {
             return;
         }
 
+        Self::after_death(
+            Arc::clone(self),
+            format!("Agent Backend exited (code {code:?}, signal {signal:?})"),
+        );
+    }
+
+    /// Shared handling for "the backend is not running": count the failure
+    /// through [`death_plan`], surface it on the HUD, and schedule a bounded
+    /// respawn if the plan says so. Used by unrequested deaths AND by spawn
+    /// failures (a broken sidecar binary retries with backoff, then gives
+    /// up instead of spinning).
+    ///
+    /// The respawn task re-checks both the intent AND the spawn epoch: if a
+    /// `restart()` (or a newer failure handler) superseded this decision
+    /// meanwhile, only ONE lifecycle owner may spawn — never two.
+    fn after_death(self: Arc<Self>, reason: String) {
         let uptime = now_ms().saturating_sub(self.started_at_ms.load(Ordering::SeqCst));
-        let plan = death_plan(Duration::from_millis(uptime), self.consecutive_failures.load(Ordering::SeqCst));
+        let plan = death_plan(
+            Duration::from_millis(uptime),
+            self.consecutive_failures.load(Ordering::SeqCst),
+        );
         let failures = match plan {
             DeathPlan::Restart { failures, .. } => {
                 self.consecutive_failures.store(failures, Ordering::SeqCst);
@@ -247,9 +296,7 @@ impl Inner {
             }
             DeathPlan::GiveUp => MAX_CONSECUTIVE_FAILURES + 1,
         };
-        let detail = format!(
-            "Agent Backend exited (code {code:?}, signal {signal:?}) — restart {failures}/{MAX_CONSECUTIVE_FAILURES}"
-        );
+        let detail = format!("{reason} — restart {failures}/{MAX_CONSECUTIVE_FAILURES}");
         eprintln!("[thera-shell] {detail}");
         *self.last_error.lock().unwrap() = Some(detail.clone());
 
@@ -264,10 +311,13 @@ impl Inner {
                         ..HudEvent::state_only(HudState::Stopped)
                     },
                 );
-                let me = Arc::clone(self);
+                let me = Arc::clone(&self);
+                let decision_epoch = self.generation.load(Ordering::SeqCst);
                 tauri::async_runtime::spawn(async move {
                     sleep(backoff).await;
-                    if *me.intent.lock().unwrap() != Intent::Stop {
+                    if *me.intent.lock().unwrap() != Intent::Stop
+                        && me.generation.load(Ordering::SeqCst) == decision_epoch
+                    {
                         me.restarts.fetch_add(1, Ordering::SeqCst);
                         me.clone().spawn();
                     }
@@ -285,16 +335,18 @@ impl Inner {
         }
     }
 
-    fn on_spawn_failed(self: &Arc<Self>, err: &str) {
-        let msg = format!("failed to start Agent Backend sidecar: {err}");
-        eprintln!("[thera-shell] {msg}");
-        *self.last_error.lock().unwrap() = Some(msg.clone());
-        hud::emit(
-            &self.app,
-            &HudEvent {
-                detail: Some(msg),
-                ..HudEvent::state_only(HudState::Stopped)
-            },
+    fn on_spawn_failed(self: &Arc<Self>, epoch: u64, err: &str) {
+        // Stale spawn-failure report (from a superseded epoch): bookkeeping
+        // only, the live lifecycle must not be disturbed.
+        if termination_action(epoch, self.generation.load(Ordering::SeqCst))
+            == TerminationAction::StaleIgnore
+        {
+            eprintln!("[thera-shell] stale spawn failure for epoch {epoch} — ignored");
+            return;
+        }
+        Self::after_death(
+            Arc::clone(self),
+            format!("failed to start Agent Backend sidecar: {err}"),
         );
     }
 
@@ -325,6 +377,31 @@ pub(crate) enum DeathPlan {
         failures: u32,
         backoff: Duration,
     },
+}
+
+/// What to do with one Termination/style report from the sidecar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TerminationAction {
+    /// The report matches the live spawn: run full death handling.
+    HandleDeath,
+    /// The report is from an older spawn (e.g. the child a restart() just
+    /// killed, whose Termination is still in flight). Bookkeeping only:
+    /// never touch the CURRENT child slot, never count a crash failure,
+    /// never schedule a respawn — that would duplicate the sidecar.
+    StaleIgnore,
+}
+
+/// Pure seam classifying one Termination report by spawn epoch.
+///
+/// Epochs are handed out by [`Inner::spawn`], one per attempt, before the
+/// first byte flows. A report is actionable only from the epoch that is
+/// still current; anything else is stale by construction.
+pub(crate) fn termination_action(reported_epoch: u64, current_epoch: u64) -> TerminationAction {
+    if reported_epoch == current_epoch {
+        TerminationAction::HandleDeath
+    } else {
+        TerminationAction::StaleIgnore
+    }
 }
 
 /// Decide what to do after an unrequested sidecar death.
@@ -390,6 +467,23 @@ mod tests {
         assert_eq!(backoff_for(2), INITIAL_BACKOFF * 2);
         assert_eq!(backoff_for(3), INITIAL_BACKOFF * 4);
         assert!(backoff_for(50) <= MAX_BACKOFF);
+    }
+
+    #[test]
+    fn a_termination_from_the_live_spawn_is_handled() {
+        assert_eq!(termination_action(3, 3), TerminationAction::HandleDeath);
+    }
+
+    #[test]
+    fn a_stale_termination_is_bookkeeping_only() {
+        // Regression (review HIGH): restart() bumps the epoch, then the OLD
+        // child's Termination arrives asynchronously. It must be ignored —
+        // never take the current child's slot, never count a crash failure,
+        // never schedule a second respawn (two sidecar processes).
+        assert_eq!(termination_action(2, 3), TerminationAction::StaleIgnore);
+        assert_eq!(termination_action(0, 1), TerminationAction::StaleIgnore);
+        // Defensive: a report from the future is not actionable either.
+        assert_eq!(termination_action(4, 3), TerminationAction::StaleIgnore);
     }
 
     #[test]

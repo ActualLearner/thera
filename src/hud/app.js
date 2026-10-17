@@ -239,10 +239,15 @@ export async function start() {
 
   const unlisten = await connectTauri();
   if (!unlisten) {
-    // Not in Tauri and no demo flag: fall back to the demo so the page is never
-    // a blank window. This is a dev convenience, not production behaviour.
-    console.info('[thera-hud] no Tauri event bridge; falling back to demo replay');
-    startDemo(speed);
+    // The HUD has no state source of its own: its views come entirely from
+    // the Desktop Shell. Without the bridge (injection failure in a packaged
+    // app, or the page opened outside Tauri) every event would be fabricated
+    // — fail loud instead of replaying the demo (reviewer MEDIUM). The demo
+    // replay stays available only behind ?demo=.
+    console.error(
+      '[thera-hud] no Desktop Shell bridge (window.__TAURI__ missing); HUD cannot receive events',
+    );
+    ingest({ state: 'stopped', detail: 'no Desktop Shell bridge — HUD cannot receive events. Restart Thera.' });
   }
 }
 
