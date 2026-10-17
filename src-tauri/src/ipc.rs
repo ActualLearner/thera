@@ -98,6 +98,55 @@ pub fn parse_backend_frame(line: &str) -> Option<BackendFrame> {
     }
 }
 
+/// Reassembles the byte stream from the sidecar into whole lines.
+///
+/// `CommandEvent::Stdout` chunks are NOT line-aligned (they arrive whenever
+/// the reader pipeline drains), so naive `chunk.lines()` would split a JSON
+/// frame mid-token on busy output. Push every chunk through here; it yields
+/// only complete lines and keeps the partial tail. `finish()` flushes the
+/// tail as a final line (the backend always flushes newline-terminated
+/// frames, but never losing data beats a perfectly aligned frame).
+pub struct LineFramer {
+    buf: String,
+}
+
+impl Default for LineFramer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LineFramer {
+    pub fn new() -> Self {
+        Self { buf: String::new() }
+    }
+
+    /// Feed one decoded chunk; returns every complete line it completed.
+    /// Invalid UTF-8 inside a chunk is turned into U+FFFD and, if it is mid
+    /// line, is kept in the buffer (a replacement char makes the frame fail
+    /// to parse, which is the correct best-effort outcome).
+    pub fn push(&mut self, chunk: &str) -> Vec<String> {
+        self.buf.push_str(chunk);
+        let mut lines = Vec::new();
+        while let Some(pos) = self.buf.find('\n') {
+            let line: String = self.buf.drain(..=pos).collect();
+            let line = line.trim_end_matches(['\n', '\r']);
+            lines.push(line.to_string());
+        }
+        lines
+    }
+
+    /// End of stream: drain anything left as a final (possibly unterminated)
+    /// line. Idempotent once drained.
+    pub fn finish(&mut self) -> Vec<String> {
+        if self.buf.is_empty() {
+            return Vec::new();
+        }
+        let rest = std::mem::take(&mut self.buf);
+        vec![rest.trim_end_matches(['\n', '\r']).to_string()]
+    }
+}
+
 impl HudEvent {
     /// A state-only event, e.g. `Listening` or `Done`.
     pub fn state_only(state: HudState) -> Self {
@@ -220,5 +269,45 @@ mod tests {
         let back: BackendCommand = serde_json::from_str(&json).unwrap();
         assert_eq!(back, cmd);
         assert!(serde_json::from_str::<BackendCommand>("{\"type\":\"delete_everything\"}").is_err());
+    }
+
+    #[test]
+    fn a_line_split_across_two_chunks_assembles_intact() {
+        let mut framer = LineFramer::new();
+        assert!(framer.push("{\"state\":\"exec").is_empty()); // no complete line yet
+        assert_eq!(framer.push("uting\"}\n"), vec!["{\"state\":\"executing\"}"]);
+        // A bare newline is a complete (empty) line; the caller filters it.
+        assert_eq!(framer.push("\n"), vec![""]);
+    }
+
+    #[test]
+    fn several_lines_in_one_chunk_yield_several_frames() {
+        let mut framer = LineFramer::new();
+        assert_eq!(
+            framer.push("{\"state\":\"listening\"}\n{\"state\":\"done\"}\n"),
+            vec!["{\"state\":\"listening\"}", "{\"state\":\"done\"}"]
+        );
+    }
+
+    #[test]
+    fn crlf_line_endings_and_a_final_unterminated_line_are_handled() {
+        let mut framer = LineFramer::new();
+        assert_eq!(
+            framer.push("{\"state\":\"listening\"}\r\n{\"stat"),
+            vec!["{\"state\":\"listening\"}"]
+        );
+        // Stream end: whatever is left is still one frame's worth of bytes.
+        assert_eq!(framer.finish(), vec!["{\"stat"]);
+        assert!(framer.finish().is_empty()); // finish is idempotent after drain
+    }
+
+    #[test]
+    fn invalid_utf8_in_a_chunk_does_not_kill_the_framer() {
+        let mut framer = LineFramer::new();
+        let bad = [0x7b, 0x22, 0xff, 0x0a]; // '{"', 0xFF, '\n'
+        assert_eq!(
+            framer.push(&String::from_utf8_lossy(&bad)),
+            vec!["{\"\u{fffd}"]
+        );
     }
 }

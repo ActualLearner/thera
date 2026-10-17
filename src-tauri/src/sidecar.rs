@@ -20,7 +20,10 @@ use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
 use crate::hud;
-use crate::ipc::{parse_backend_frame, BackendCommand, BackendFrame, HudEvent, HudState, QUEUE_EVENT_CHANNEL};
+use crate::ipc::{
+    parse_backend_frame, BackendCommand, BackendFrame, HudEvent, HudState, LineFramer,
+    QUEUE_EVENT_CHANNEL,
+};
 
 /// Sidecar program name, without the target-triple suffix.
 pub const SIDECAR_NAME: &str = "thera-backend";
@@ -149,6 +152,23 @@ struct Inner {
 }
 
 impl Inner {
+    /// Log and route one complete stdout line from the Agent Backend.
+    fn handle_backend_line(self: &Arc<Self>, line: &str) {
+        let line = line.trim();
+        if line.is_empty() {
+            return;
+        }
+        eprintln!("[thera-backend] {line}");
+        // The backend speaks JSON lines on stdout: HudEvents (frozen
+        // contract) and (provisional) queue snapshots. Plain log lines go to
+        // the shell log only.
+        match parse_backend_frame(line) {
+            Some(BackendFrame::Event(ev)) => hud::emit(&self.app, &ev),
+            Some(BackendFrame::Queue(q)) => hud::emit_on(&self.app, QUEUE_EVENT_CHANNEL, &q),
+            None => {}
+        }
+    }
+
     /// Spawn the sidecar once and wire its event stream into the HUD log.
     fn spawn(self: Arc<Self>) {
         match self.app.shell().sidecar(SIDECAR_NAME) {
@@ -161,47 +181,40 @@ impl Inner {
 
                     let me = Arc::clone(&self);
                     tauri::async_runtime::spawn(async move {
-                        while let Some(event) = rx.recv().await {
-                            match event {
-                                CommandEvent::Stdout(bytes) => {
-                                    let line = String::from_utf8_lossy(&bytes);
-                                    for line in line.lines() {
-                                        let line = line.trim();
-                                        if line.is_empty() {
-                                            continue;
-                                        }
-                                        eprintln!("[thera-backend] {line}");
-                                        // The backend speaks JSON lines on
-                                        // stdout: HudEvents and (provisional)
-                                        // queue snapshots. Plain log lines go
-                                        // to the shell log only.
-                                        match parse_backend_frame(line) {
-                                            Some(BackendFrame::Event(ev)) => {
-                                                hud::emit(&me.app, &ev)
-                                            }
-                                            Some(BackendFrame::Queue(q)) => hud::emit_on(
-                                                &me.app,
-                                                QUEUE_EVENT_CHANNEL,
-                                                &q,
-                                            ),
-                                            None => {}
-                                        }
+                        // Stdout/stderr chunks are not line-aligned; frame
+                        // both streams so JSON frames never split mid-token.
+                        let mut stdout = LineFramer::new();
+                        let mut stderr = LineFramer::new();
+                        loop {
+                            match rx.recv().await {
+                                Some(CommandEvent::Stdout(bytes)) => {
+                                    let chunk = String::from_utf8_lossy(&bytes);
+                                    for line in stdout.push(&chunk) {
+                                        me.handle_backend_line(&line);
                                     }
                                 }
-                                CommandEvent::Stderr(bytes) => {
-                                    let line = String::from_utf8_lossy(&bytes);
-                                    for line in line.lines() {
-                                        let line = line.trim();
+                                Some(CommandEvent::Stderr(bytes)) => {
+                                    let chunk = String::from_utf8_lossy(&bytes);
+                                    for line in stderr.push(&chunk) {
                                         if !line.is_empty() {
                                             eprintln!("[thera-backend:err] {line}");
                                         }
                                     }
                                 }
-                                CommandEvent::Error(err) => {
+                                Some(CommandEvent::Error(err)) => {
                                     eprintln!("[thera-shell] sidecar error: {err}");
                                 }
-                                CommandEvent::Terminated(payload) => {
+                                Some(CommandEvent::Terminated(payload)) => {
                                     me.on_terminated(payload.code, payload.signal);
+                                    break;
+                                }
+                                None => {
+                                    // The event stream closed without a
+                                    // Terminated event: treat it as a death
+                                    // so supervision still restarts the
+                                    // Agent Backend.
+                                    eprintln!("[thera-shell] sidecar event stream closed");
+                                    me.on_terminated(None, None);
                                     break;
                                 }
                                 _ => {}
@@ -352,7 +365,7 @@ async fn sleep(d: Duration) {
 
 /// Tauri command: report sidecar health to the HUD.
 #[tauri::command]
-pub fn sidecar_status (app: AppHandle) -> Option<SidecarStatus> {
+pub fn sidecar_status(app: AppHandle) -> Option<SidecarStatus> {
     app.try_state::<Supervisor>().map(|s| s.status())
 }
 

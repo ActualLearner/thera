@@ -8,7 +8,7 @@ use crate::ipc::{HudEvent, HUD_EVENT_CHANNEL};
 pub const HUD_LABEL: &str = "hud";
 
 /// Show and focus the HUD, unminimising it if needed.
-pub fn show (app: &AppHandle) {
+pub fn show(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(HUD_LABEL) {
         let _ = win.unminimize();
         let _ = win.show();
@@ -17,14 +17,14 @@ pub fn show (app: &AppHandle) {
 }
 
 /// Hide the HUD window if it exists.
-pub fn hide (app: &AppHandle) {
+pub fn hide(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(HUD_LABEL) {
         let _ = win.hide();
     }
 }
 
 /// Show the HUD if hidden, hide it if visible. This is what a tray click does.
-pub fn toggle (app: &AppHandle) {
+pub fn toggle(app: &AppHandle) {
     let Some(win) = app.get_webview_window(HUD_LABEL) else {
         return;
     };
@@ -65,6 +65,6 @@ where
 
 /// Tauri command: toggle the HUD from the frontend (e.g. a keyboard shortcut).
 #[tauri::command]
-pub fn toggle_hud (app: AppHandle) {
+pub fn toggle_hud(app: AppHandle) {
     toggle(&app);
 }
