@@ -13,3 +13,5 @@ __pycache__/
 src-tauri/target/
 # os
 .DS_Store
+backend/.venv/
+.pytest_cache/

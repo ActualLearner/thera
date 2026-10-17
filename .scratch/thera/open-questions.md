@@ -65,3 +65,15 @@ Source of truth for unresolved architecture/design questions. Move items to ADRs
 ## Resolved 2026-10-14 (AM)
 
 - **GUI grounding → DOM vs vision**: Settled — four-step grounding resolver (CDP DOM → Chrome AX Tree → AT-SPI2 → EWMH) handles ~90-95% of cases without a screenshot. `screenshot` exists only as a Tier-2-only tool and is the last option. Deferred to the end of the build.
+
+## Resolved 2026-10-14 (later)
+
+- **Interrupt classifier source**: Hosted free-tier API. Jev-like classifiers shipped after Jev; do not train locally. Survey tracked below. Criteria: <100ms, ~0 cost, no training required, maps to `abort`/`steer`/`enqueue`/`ignore`.
+- **Memory-search trigger**: **Implicit.** Tier 1 (Nano) chooses `memory_search` as a normal tool when it sees a reference the Live Window/Compact Summary cannot satisfy (e.g. a date like "Thursday"). No magic phrase. Prompt needs a handful of time-reference examples. `memory_search` stays in Tier 1's allowlist.
+- **Endpointing**: **VAD floor + semantic classifier accelerator.** VAD (local, free, ~400ms silence) is the hard endpoint that always fires; the hosted semantic classifier on partial transcripts (~40ms/chunk, constant per chunk) fires *sooner* (350ms) when the thought is obviously complete, and suppresses firing while the user is mid-thought. Classifier-only was rejected: it has no way to distinguish a pause from a stop, so it fires early on half-sentences like "open chrome to...". Same hosted vendor as the interrupt classifier (reuse the client).
+- **Tier 2 scope**: Milestone 1 is Tier 1 only, end-to-end, until a working demo passes. Tier 2 tickets come after.
+
+## Newly on the critical path (milestone 1)
+
+- **Hosted classifier provider selection** — now blocks both the interrupt classifier AND endpointing. Pick one this week. Candidates to survey: post-Jev intent classifiers with free tiers, HF-hosted small sequence classifiers, GLiNER-style zero-shot, small structured-output SLMs.
+- **Planner-confidence dispatch threshold (opened 2026-10-15, Copilot review)** — `Pipeline` now refuses to dispatch any sequence with `confidence < min_confidence` (default `0.70`, provisional, reusing the RFC's abort/steer value; see `DEFAULT_MIN_CONFIDENCE` in `execution/pipeline.py`). The *value* is uncalibrated placeholder — real confidence distribution comes from ticket 03's hosted classifier. When Tier 2 escalation (ticket 06) lands, the hard stop below threshold should become a handoff.
