@@ -45,6 +45,12 @@ class PipelineResult:
     error: str | None = None
 
 
+#: Below this sequence confidence the pipeline does not dispatch. Provisional
+#: placeholder matching the RFC's abort/steer value (open-questions.md P0 #1);
+#: Tier 2 escalation replaces the hard stop when ticket 06 lands.
+DEFAULT_MIN_CONFIDENCE = 0.70
+
+
 class Pipeline:
     """The thinnest end-to-end path: one utterance, one sequence, one report."""
 
@@ -56,6 +62,7 @@ class Pipeline:
         emit: Emit | None = None,
         log: Log | None = None,
         pc_profile: dict | None = None,
+        min_confidence: float = DEFAULT_MIN_CONFIDENCE,
     ) -> None:
         self._stt = stt
         self._planner = planner
@@ -63,6 +70,7 @@ class Pipeline:
         self._emit = emit or (lambda _event: None)
         self._log = log
         self._pc_profile = pc_profile
+        self._min_confidence = min_confidence
 
     # -- public API --------------------------------------------------------
 
@@ -88,13 +96,33 @@ class Pipeline:
                 latency=LatencyBreakdown(
                     stt_ms=stt_ms,
                     planning_ms=0.0,
-                    first_action_ms=stt_ms,
+                    first_action_ms=None,
                     total_ms=(time.perf_counter() - request_start) * 1000.0,
                 ),
                 error=str(exc),
             )
         stt_ms = (time.perf_counter() - stt_start) * 1000.0
         self._emit_latency("stt", stt_ms)
+
+        # Silence or a partial-only stream must never reach the planner: the
+        # Tier-1 prompt permits best-guess actions, so an empty transcript
+        # could trigger an OS action on noise.
+        if not transcript.strip():
+            detail = "no committed transcript — nothing to plan"
+            self._emit(HudEvent(state=HudState.STOPPED, detail=detail))
+            return PipelineResult(
+                transcript=transcript,
+                sequence=ActionSequence(steps=[]),
+                results=[],
+                succeeded=False,
+                latency=LatencyBreakdown(
+                    stt_ms=stt_ms,
+                    planning_ms=0.0,
+                    first_action_ms=None,
+                    total_ms=(time.perf_counter() - request_start) * 1000.0,
+                ),
+                error=detail,
+            )
 
         self._emit(HudEvent(state=HudState.LISTENING, transcript=transcript))
 
@@ -115,13 +143,36 @@ class Pipeline:
                 latency=LatencyBreakdown(
                     stt_ms=stt_ms,
                     planning_ms=planning_ms,
-                    first_action_ms=planning_ms,
+                    first_action_ms=None,
                     total_ms=(time.perf_counter() - request_start) * 1000.0,
                 ),
                 error=str(exc),
             )
         planning_ms = (time.perf_counter() - plan_start) * 1000.0
         self._emit_latency("tier1_planning", planning_ms)
+
+        # Tier 2 is deferred: an explicitly low-confidence guess stops here
+        # instead of being dispatched to the OS (ADR-0001 escalation rule,
+        # with the hard stop standing in for the missing escalation engine).
+        if sequence.confidence < self._min_confidence:
+            detail = (
+                f"confidence {sequence.confidence:.2f} below threshold "
+                f"{self._min_confidence:.2f} — not dispatching"
+            )
+            self._emit(HudEvent(state=HudState.STOPPED, detail=detail))
+            return PipelineResult(
+                transcript=transcript,
+                sequence=sequence,
+                results=[],
+                succeeded=False,
+                latency=LatencyBreakdown(
+                    stt_ms=stt_ms,
+                    planning_ms=planning_ms,
+                    first_action_ms=None,
+                    total_ms=(time.perf_counter() - request_start) * 1000.0,
+                ),
+                error=detail,
+            )
 
         # 3. Execution -----------------------------------------------------
         # `first_action` measures from request start to first dispatch, so it
@@ -147,11 +198,13 @@ class Pipeline:
         ):
             report = self._executor.run_with_report(sequence)
 
+        # No dispatch (empty sequence) = no first-action measurement; report
+        # it as missing rather than fabricating a duration.
         if first_action_box:
             first_action_ms = (first_action_box[0] - request_start) * 1000.0
+            self._emit_latency("first_action", first_action_ms)
         else:
-            first_action_ms = (time.perf_counter() - request_start) * 1000.0
-        self._emit_latency("first_action", first_action_ms)
+            first_action_ms = None
 
         total_ms = (time.perf_counter() - request_start) * 1000.0
         self._emit_latency("total", total_ms, succeeded=report.succeeded)

@@ -58,16 +58,19 @@ def _pipeline(
     sequence: ActionSequence,
     controller: RecordingController | None = None,
     pc_profile: dict | None = None,
+    min_confidence: float | None = None,
 ) -> tuple[Pipeline, StubPlanner, RecordingController, list[HudEvent]]:
     planner = StubPlanner(sequence)
     controller = controller or RecordingController()
     events: list[HudEvent] = []
+    kwargs = {"min_confidence": min_confidence} if min_confidence is not None else {}
     pipeline = Pipeline(
         stt=FakeSTT(transcript),
         planner=planner,
         executor=Executor(controller),
         emit=events.append,
         pc_profile=pc_profile,
+        **kwargs,
     )
     return pipeline, planner, controller, events
 
@@ -103,6 +106,105 @@ def test_stt_failure_is_reported_as_stopped_result():
     assert result.results == []
     assert [e.state for e in events] == [HudState.STOPPED]
     assert events[-1].detail == "STT transport down"
+
+
+def test_blank_transcript_stops_before_planning():
+    """Silence / a partial-only stream must never reach the planner.
+
+    The Tier-1 prompt permits a best-guess action for ambiguous input, so an
+    empty transcript could otherwise trigger an OS action on pure noise.
+    """
+
+    pipeline, planner, controller, events = _pipeline(
+        "", ActionSequence(steps=[Step("xdg-open", {"target": "https://x"})])
+    )
+
+    result = pipeline.handle_utterance(b"pcm")
+
+    assert planner.calls == [], "planner must not see a blank transcript"
+    assert controller.seen == []
+    assert result.succeeded is False
+    assert result.error is not None
+    assert result.latency.first_action_ms is None
+    assert [e.state for e in events] == [HudState.STOPPED]
+
+
+def test_low_confidence_sequence_is_not_dispatched():
+    """An explicitly low-confidence guess must not reach the OS.
+
+    Until Tier 2 exists, below-threshold confidence stops the utterance.
+    """
+    steps = [Step("xdg-open", {"target": "https://x"})]
+    seq = ActionSequence(steps=steps, confidence=0.42)
+    pipeline, _, controller, events = _pipeline("maybe open x", seq, min_confidence=0.70)
+
+    result = pipeline.handle_utterance(b"pcm")
+
+    assert controller.seen == []
+    assert result.succeeded is False
+    assert result.latency.first_action_ms is None
+    assert events[-1].state is HudState.STOPPED
+    assert "confidence" in events[-1].detail
+
+
+def test_at_threshold_confidence_sequence_is_dispatched():
+    seq = ActionSequence(steps=[Step("xdg-open", {"target": "https://x"})], confidence=0.70)
+    pipeline, _, controller, _ = _pipeline("open x", seq, min_confidence=0.70)
+
+    result = pipeline.handle_utterance(b"pcm")
+
+    assert result.succeeded is True
+    assert len(controller.seen) == 1
+
+
+def test_planner_failure_reports_no_first_action():
+    """A planner failure never dispatched a step — latency must say so."""
+
+    class FailingPlanner:
+        def plan(self, transcript, pc_profile=None):
+            raise RuntimeError("classifier down")
+
+    events: list[HudEvent] = []
+    logs: list[dict] = []
+    pipeline = Pipeline(
+        stt=FakeSTT("open youtube"),
+        planner=FailingPlanner(),
+        executor=Executor(RecordingController()),
+        emit=events.append,
+        log=logs.append,
+    )
+
+    result = pipeline.handle_utterance(b"pcm")
+
+    assert result.succeeded is False
+    assert result.latency.first_action_ms is None
+    assert "first_action" not in {entry["stage"] for entry in logs}
+    assert events[-1].state is HudState.STOPPED
+
+
+def test_stt_failure_reports_no_first_action():
+    """No dispatch on an STT failure — no first_action may be fabricated."""
+    logs: list[dict] = []
+    pipeline = Pipeline(
+        stt=FailingSTT(RuntimeError("STT transport down")),
+        planner=StubPlanner(ActionSequence(steps=[])),
+        executor=Executor(RecordingController()),
+        log=logs.append,
+    )
+
+    result = pipeline.handle_utterance(b"pcm")
+
+    assert result.latency.first_action_ms is None
+    assert "first_action" not in {entry["stage"] for entry in logs}
+
+
+def test_empty_sequence_reports_no_first_action():
+    pipeline, _, _, _ = _pipeline("do nothing", ActionSequence(steps=[]))
+
+    result = pipeline.handle_utterance(b"pcm")
+
+    assert result.succeeded is True
+    assert result.latency.first_action_ms is None
 
 
 def test_failure_detail_falls_back_when_stderr_is_empty():

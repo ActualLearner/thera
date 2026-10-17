@@ -59,17 +59,24 @@ class Stopwatch:
 
 @dataclass(frozen=True)
 class LatencyBreakdown:
-    """The numbers this ticket exists to measure."""
+    """The numbers this ticket exists to measure.
+
+    `first_action_ms` is `None` when no step ever reached the OSController
+    (STT/planner failure, below-threshold confidence, empty sequence): a
+    missing measurement is represented as missing, never as a stage proxy.
+    """
 
     stt_ms: float
     planning_ms: float
-    first_action_ms: float
+    first_action_ms: float | None
     total_ms: float
 
     def as_log_fields(self) -> LogRecord:
-        return {
+        fields = {
             "stt_ms": round(self.stt_ms, 3),
             "planning_ms": round(self.planning_ms, 3),
-            "first_action_ms": round(self.first_action_ms, 3),
             "total_ms": round(self.total_ms, 3),
         }
+        if self.first_action_ms is not None:
+            fields["first_action_ms"] = round(self.first_action_ms, 3)
+        return fields
