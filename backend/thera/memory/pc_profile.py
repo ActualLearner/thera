@@ -23,7 +23,7 @@ import subprocess
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 #: Env var that overrides where the profile JSON lives. Also used by tests to
 #: keep writes out of the real ``~/.thera``.
@@ -418,10 +418,11 @@ def write_pc_profile(profile: PcProfile, path: Path | None = None) -> Path:
 
 
 def load_pc_profile(path: Path | None = None) -> PcProfile | None:
-    """Read a profile, or ``None`` if it is absent or unreadable.
+    """Read a profile, or ``None`` if it is absent, unreadable, or invalid.
 
-    A corrupt or missing profile is not an error: boot falls back to a fresh
-    scan (:func:`build_default_pc_profile`).
+    A corrupt or missing profile is not an error: callers get ``None`` and
+    the consumer decides (settings and HUD surfaces read this; boot never
+    does — :func:`boot_pc_profile` rescans instead of trusting last session).
     """
     target = path if path is not None else default_profile_path()
     try:
@@ -438,3 +439,26 @@ def load_pc_profile(path: Path | None = None) -> PcProfile | None:
         return PcProfile.from_dict(data)
     except (KeyError, TypeError, ValueError):
         return None
+
+
+# --------------------------------------------------------------------------
+# Boot build (ADR-0002: the profile is rebuilt at boot and persisted)
+# --------------------------------------------------------------------------
+
+
+def boot_pc_profile(
+    path: Path | None = None,
+    builder: Callable[[], PcProfile] | None = None,
+) -> PcProfile:
+    """The boot path: scan fresh, persist atomically, return the profile.
+
+    Per ADR-0002 the PC Memory layer is rebuilt at boot rather than trusted
+    from the previous session, so this never consults the existing file —
+    a stale or corrupt profile is overwritten, not read. (Reading lives in
+    :func:`load_pc_profile`, used by consumers other than boot.)
+
+    ``builder`` is the test seam; the default is a full machine scan.
+    """
+    profile = (builder or build_default_pc_profile)()
+    write_pc_profile(profile, path)
+    return profile

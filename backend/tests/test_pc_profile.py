@@ -1,7 +1,9 @@
-"""PC Profile scanner tests.
+"""PC Profile scanner + boot build tests (ADR-0006 layer 1, ADR-0002 boot).
 
-Everything is exercised against fixture directories via the injectable base
+The scanner is exercised against fixture directories via the injectable base
 paths — the real ``/usr/share/applications`` and ``$PATH`` are never consulted.
+Boot build runs the same injected scanner and proves the ADR-0002 orchestration:
+rescan -> atomic write -> return.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ import pytest
 from thera.memory.pc_profile import (
     DesktopApp,
     PcProfile,
+    boot_pc_profile,
     build_pc_profile,
     default_profile_path,
     load_pc_profile,
@@ -256,3 +259,38 @@ def test_write_pc_profile_is_atomic_creates_parent(tmp_path):
     write_pc_profile(profile, path)
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data["session_type"] == "x11"
+
+
+# --------------------------------------------------------------------------
+# Boot build (ADR-0002: rebuilt at boot, persisted)
+# --------------------------------------------------------------------------
+
+
+def test_boot_scans_writes_and_returns(tmp_path):
+    """Boot = fresh scan + atomic write + return the profile."""
+    written: dict[str, PcProfile] = {}
+
+    def fake_builder() -> PcProfile:
+        profile = PcProfile(session_type="x11", path_binaries=["firefox"])
+        written["scanned"] = profile
+        return profile
+
+    path = tmp_path / ".thera" / "pc_profile.json"
+    profile = boot_pc_profile(path=path, builder=fake_builder)
+
+    assert profile is written["scanned"]
+    assert load_pc_profile(path).session_type == "x11"
+
+
+def test_boot_replaces_a_stale_or_corrupt_profile(tmp_path):
+    """Boot rescan does not read the old file at all — it overwrites it
+    (ADR-0006: the profile's lifetime is cleared by a boot rescan)."""
+    path = tmp_path / ".thera" / "pc_profile.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{not json", encoding="utf-8")
+
+    boot_pc_profile(path=path, builder=lambda: PcProfile(session_type="wayland"))
+
+    profile = load_pc_profile(path)
+    assert profile is not None
+    assert profile.session_type == "wayland"

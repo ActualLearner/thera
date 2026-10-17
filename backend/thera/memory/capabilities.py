@@ -31,9 +31,12 @@ import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping
 
 from thera.contracts import CapabilityProfile
+
+if TYPE_CHECKING:  # probe imports nothing from this module; kept type-only
+    from thera.memory.probe import CapabilityProbe
 
 #: Env var override for the capabilities file, mirroring the pc_profile one.
 CAPABILITIES_PATH_ENV = "THERA_CAPABILITIES_PATH"
@@ -307,3 +310,44 @@ class CapabilityStore:
 
     def __iter__(self) -> Iterator[str]:
         return iter(self.all_entries())
+
+
+class CapabilityService:
+    """The lazy probe-on-first-action read path over a :class:`CapabilityStore`.
+
+    ADR-0006: capabilities are probed the first time an action targets an app,
+    cached, and never re-probed while the entry survives — the store's
+    invalidation rules (app close, action failure, TTL) decide when the next
+    call says "probe again". Everything the store needs to judge a key
+    (``version_hash`` / ``session_id``) is threaded straight through.
+
+    The service adds no rules of its own; it is the smallest honest glue
+    between the store and the probe.
+    """
+
+    def __init__(self, store: CapabilityStore, probe: "CapabilityProbe") -> None:
+        self._store = store
+        self._probe = probe
+
+    def profile_for(
+        self,
+        app: str,
+        *,
+        version_hash: str | None = None,
+        session_id: str | None = None,
+    ) -> CapabilityProfile:
+        """Return the app's capabilities, probing lazily on a cache miss."""
+        cached = self._store.get(app, version_hash=version_hash, session_id=session_id)
+        if cached is not None:
+            return cached
+        result = self._probe.probe(app)
+        self._store.put(result.profile, version_hash=version_hash, session_id=session_id)
+        return result.profile
+
+    def close_app(self, app: str) -> bool:
+        """App closed: drop its entry so the next action probes anew."""
+        return self._store.invalidate_on_close(app)
+
+    def action_failed(self, app: str, detail: str | None = None) -> bool:
+        """Action failed against the app: the ADR's primary invalidation."""
+        return self._store.record_action_failure(app, detail)
