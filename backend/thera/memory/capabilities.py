@@ -183,10 +183,25 @@ class CapabilityStore:
         return entry.profile
 
     def all_entries(self) -> dict[str, CapabilityProfile]:
-        """Every usable entry, evicting the dead ones as they are found."""
+        """Every usable entry, evicting dead ones as they are found.
+
+        Usable is stronger than "not expired": an entry whose key no longer
+        matches (binary hash / session changed) is dead, so this applies the
+        exact same key checks as :meth:`get` — enumeration cannot bypass
+        invalidation.
+        """
         for key in list(self._entries):
             entry = self._entries[key]
             if self._expired(entry):
+                self._evict(key)
+                continue
+            if entry.profile.keyed_by == "version":
+                if not self._version_matches(entry, self._version_hash):
+                    self._evict(key)
+            elif entry.profile.keyed_by == "session":
+                if not self._session_matches(entry, self._session_id):
+                    self._evict(key)
+            else:
                 self._evict(key)
         return {key: entry.profile for key, entry in self._entries.items()}
 
@@ -335,12 +350,21 @@ class CapabilityService:
         *,
         version_hash: str | None = None,
         session_id: str | None = None,
+        keyed_by: str | None = None,
     ) -> CapabilityProfile:
-        """Return the app's capabilities, probing lazily on a cache miss."""
+        """Return the app's capabilities, probing lazily on a cache miss.
+
+        ``keyed_by`` (``"version"`` | ``"session"``) is forwarded to the probe
+        when the caller knows the keying mode better than the DOM heuristic —
+        e.g. a DOM-capable Electron app pinned to ``"version"``. Without an
+        explicit override, a webview probe yields a session-keyed entry that
+        can never validate against a version-only store, so such a caller
+        *must* pass the override (and, with it, a ``version_hash``).
+        """
         cached = self._store.get(app, version_hash=version_hash, session_id=session_id)
         if cached is not None:
             return cached
-        result = self._probe.probe(app)
+        result = self._probe.probe(app, keyed_by=keyed_by)
         self._store.put(result.profile, version_hash=version_hash, session_id=session_id)
         return result.profile
 

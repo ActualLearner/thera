@@ -181,6 +181,35 @@ def test_new_store_with_different_version_drops_version_entries(tmp_path):
     ) is None
 
 
+def test_all_entries_honours_key_validation(tmp_path):
+    """Enumerating must not bypass the version/session invalidation rules.
+
+    ``all_entries`` advertises "usable entries"; an entry dead by keying is
+    expelled here exactly as :meth:`get` would expel it.
+    """
+    path = tmp_path / "capabilities.json"
+    store = CapabilityStore(
+        path=path,
+        clock=FakeClock(),
+        version_hash="hash-v1",
+        session_id="session-A",
+    )
+    store.put(_profile(keyed_by="version"), version_hash="hash-v1")
+    store.put(_profile(app="slack", keyed_by="session"), session_id="session-A")
+    assert set(store.all_entries()) == {"spotify", "slack"}
+
+    # A consumer in the new session/binary sees nothing dead leak through.
+    store_new_keys = CapabilityStore(
+        path=path,
+        clock=FakeClock(),
+        version_hash="hash-v2",
+        session_id="session-B",
+    )
+    assert store_new_keys.all_entries() == {}
+    # And the dead entries were evicted from the file, as get() would do.
+    assert CapabilityStore(path=path, clock=FakeClock(), version_hash="hash-v3").all_entries() == {}
+
+
 # --------------------------------------------------------------------------
 # Rule 3 — app close invalidates
 # --------------------------------------------------------------------------

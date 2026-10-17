@@ -28,7 +28,6 @@ and recorded.
 
 from __future__ import annotations
 
-import os
 import socket
 from dataclasses import dataclass
 from typing import Callable, Iterable, Sequence
@@ -44,10 +43,6 @@ DEFAULT_CDP_PORTS: tuple[int, ...] = (9222, 9223, 9224)
 #: A TCP connect to a loopback debug port should be immediate; anything longer
 #: means the port is not ours to talk to.
 _CDP_CONNECT_TIMEOUT = 0.05
-
-#: Env var set by the a11y session bus when AT-SPI2 is active. Presence is the
-#: cheap signal; talking to the bus is the expensive part we skip.
-_A11Y_BUS_ENV = "AT_SPI_BUS"
 
 CdpReachable = Callable[[str], bool]
 DomSelector = Callable[[str], bool]
@@ -124,14 +119,16 @@ class CapabilityProbe:
             reasons.append("no reachable CDP debug port")
 
         if has_dom:
-            # A live DOM is decisive: the app is a webview, session-keyed, and
-            # canvas probing is unnecessary.
+            # A live DOM is decisive about *keying* and canvas: the app is a
+            # webview, so it cannot be a canvas app — but it does NOT decide
+            # a11y, so that rung is still asked rather than fabricated.
             effective_keying = keyed_by or "session"
+            has_a11y = self._safe_bool(self._a11y_available, app, "a11y", reasons)
             return self._finish(
                 app,
                 has_cli=has_cli,
                 has_dom=True,
-                has_a11y=True,
+                has_a11y=has_a11y,
                 is_canvas=False,
                 keyed_by=effective_keying,
                 reasons=reasons,
@@ -241,8 +238,15 @@ class CapabilityProbe:
         return False
 
     def _default_a11y_available(self, app: str) -> bool:
-        """Cheap AT-SPI2 presence check: is an a11y bus exposed in the env?"""
-        return bool(os.environ.get(_A11Y_BUS_ENV))
+        """Conservative default: no app-specific AT-SPI2 tree query yet.
+
+        An env-var bus check cannot tell whether *this* process has an
+        accessible tree — that would be a false positive for every app on the
+        machine. The real query arrives with the grounding ticket (ADR-0006
+        rung 3 wiring); until then the honest answer is ``False`` and the
+        resolver falls through to its waterfall.
+        """
+        return False
 
     def _default_canvas_probe(self, app: str) -> bool:
         """Cheap canvas query.

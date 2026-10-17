@@ -139,3 +139,26 @@ def test_service_threads_version_hash_through_store(tmp_path):
     assert calls == ["spotify", "spotify"]
 
     assert first is not None
+
+
+def test_service_forwards_keyed_by_override_to_probe(tmp_path):
+    """A DOM-capable Electron pinned to version keying must stay cached.
+
+    Without the override the probe keys it ``session`` and, no session id
+    being available, ``put``/``get`` can never agree — every call would miss
+    and re-probe. The caller who *knows* the keying mode must be able to say
+    so, and the store must then serve the entry back.
+    """
+    calls: list[str] = []
+    store = _store(tmp_path, version_hash="hash-v1")
+    service = CapabilityService(
+        store=store,
+        probe=_probe(calls, cdp_reachable=lambda app: True, dom_selector_ok=lambda app: True),
+    )
+
+    first = service.profile_for("code", version_hash="hash-v1", keyed_by="version")
+    assert first.keyed_by == "version"
+
+    again = service.profile_for("code", version_hash="hash-v1", keyed_by="version")
+    assert calls == ["code"]  # cache hit, no re-probe
+    assert again == first

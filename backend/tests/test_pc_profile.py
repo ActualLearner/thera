@@ -157,6 +157,7 @@ def test_build_pc_profile_scans_injected_path_dirs_without_shelling_out(tmp_path
 
 def test_build_pc_profile_only_keeps_existing_common_dirs(tmp_path):
     (tmp_path / "projects").mkdir()
+
     profile = build_pc_profile(
         desktop_dirs=[],
         path_dirs=[],
@@ -294,3 +295,65 @@ def test_boot_replaces_a_stale_or_corrupt_profile(tmp_path):
     profile = load_pc_profile(path)
     assert profile is not None
     assert profile.session_type == "wayland"
+
+
+def test_boot_returns_the_profile_even_when_persistence_fails(tmp_path):
+    """A failed save must not crash boot — the scan succeeded and the
+    profile is still valid in memory (best-effort persistence)."""
+    path = tmp_path / ".thera" / "pc_profile.json"
+    path.mkdir(parents=True)  # a directory there blocks the atomic rename
+
+    profile = boot_pc_profile(
+        path=path, builder=lambda: PcProfile(session_type="x11")
+    )
+
+    assert profile.session_type == "x11"
+    assert load_pc_profile(path) is None  # nothing usable was written
+
+
+# --------------------------------------------------------------------------
+# .desktop XDG precedence: a later NoDisplay file HIDES the earlier one
+# --------------------------------------------------------------------------
+
+
+def test_later_nodisplay_override_hides_system_entry(tmp_path):
+    """The per-user override wins even when it hides the app.
+
+    This is how desktop environments let users hide launchers: a same-name
+    ``.desktop`` with ``NoDisplay=true`` outranks the system entry, so no
+    shadowed hidden app may leak back into the profile.
+    """
+    system = tmp_path / "system-apps"
+    user = tmp_path / "user-apps"
+    _write_desktop(system, "app.desktop", "[Desktop Entry]\nType=Application\nName=App\nExec=/usr/bin/app\n")
+    _write_desktop(user, "app.desktop", "[Desktop Entry]\nType=Application\nName=App\nExec=/usr/bin/app\nNoDisplay=true\n")
+
+    profile = build_pc_profile(
+        desktop_dirs=[system, user],
+        path_dirs=[],
+        home=tmp_path,
+        env={},
+        flatpak_list_output=None,
+    )
+    assert profile.desktop_apps == []
+
+
+def test_malformed_override_file_does_not_shadow_system_entry(tmp_path):
+    """A non-parsable override is no launcher: the system entry survives.
+
+    Only an explicit ``NoDisplay`` hides; a corrupt file claims nothing.
+    """
+    system = tmp_path / "system-apps"
+    user = tmp_path / "user-apps"
+    _write_desktop(system, "app.desktop", "[Desktop Entry]\nType=Application\nName=App\nExec=/usr/bin/app\n")
+    user.mkdir(parents=True)
+    (user / "app.desktop").write_text("[not a desktop entry at all]", encoding="utf-8")
+
+    profile = build_pc_profile(
+        desktop_dirs=[system, user],
+        path_dirs=[],
+        home=tmp_path,
+        env={},
+        flatpak_list_output=None,
+    )
+    assert [a.name for a in profile.desktop_apps] == ["App"]

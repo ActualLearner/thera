@@ -215,8 +215,10 @@ def parse_desktop_file(text: str) -> DesktopApp | None:
 def _scan_desktop_dirs(dirs: Sequence[Path]) -> list[DesktopApp]:
     """Scan ``.desktop`` directories, later dirs overriding earlier ones.
 
-    A per-user entry with the same filename as a system one replaces it, which
-    matches how the XDG desktop database resolves precedence.
+    XDG precedence is by filename, and overriding wins even when the later
+    file *hides* the app: a per-user ``NoDisplay=true`` shadows the system
+    entry the way desktop environments resolve it. A non-parsable override
+    claims nothing, so the earlier entry survives.
     """
     by_filename: dict[str, DesktopApp] = {}
     for directory in dirs:
@@ -230,9 +232,14 @@ def _scan_desktop_dirs(dirs: Sequence[Path]) -> list[DesktopApp]:
             except OSError:
                 continue
             app = parse_desktop_file(text)
-            if app is None or app.no_display:
-                # NoDisplay apps are installed but hidden; they are not
-                # launch targets for a planner, so they never enter the profile.
+            if app is None:
+                # Not a launcher we can use (corrupt / Link / no Exec): it
+                # claims nothing, so it neither adds nor shadows.
+                continue
+            if app.no_display:
+                # Installed but hidden. A hidden override *hides* the earlier
+                # entry; it never becomes a shadowed leak-back.
+                by_filename.pop(path.name, None)
                 continue
             by_filename[path.name] = DesktopApp(
                 name=app.name,
@@ -457,8 +464,17 @@ def boot_pc_profile(
     a stale or corrupt profile is overwritten, not read. (Reading lives in
     :func:`load_pc_profile`, used by consumers other than boot.)
 
+    Persistence is best-effort, as the module has always promised: a scan
+    that succeeded is returned even when the write fails (read-only disk,
+    blocked path), because boot on a stock laptop must not crash.
+
     ``builder`` is the test seam; the default is a full machine scan.
     """
     profile = (builder or build_default_pc_profile)()
-    write_pc_profile(profile, path)
+    try:
+        write_pc_profile(profile, path)
+    except OSError:
+        # Boot continues with the in-memory profile; nothing is cached on
+        # disk this session, which costs a rescan next boot, not correctness.
+        pass
     return profile

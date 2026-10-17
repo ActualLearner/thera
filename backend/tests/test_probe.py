@@ -177,6 +177,35 @@ def test_cli_lookup_none_when_unknown():
     assert result.profile.has_cli is None
 
 
+# --------------------------------------------------------------------------
+# Honesty — no capability may be fabricated
+# --------------------------------------------------------------------------
+
+
+def test_dom_success_still_queries_a11y_and_never_fabricates_it():
+    """A working DOM does not imply an AT-SPI2 tree; a11y must be probed."""
+    a11y_calls = []
+
+    def a11y_backend(app):
+        a11y_calls.append(app)
+        return False
+
+    result = _probe(a11y_available=a11y_backend).probe("chromium")
+
+    assert result.profile.has_dom is True
+    assert a11y_calls == ["chromium"]  # the rung ran, was not guessed
+    assert result.profile.has_a11y is False
+
+
+def test_default_a11y_backend_is_conservative_until_wired():
+    """No real AT-SPI2 tree query exists yet (ticket 13); the default must
+    answer False for every app rather than claim a11y from an env var."""
+    result = CapabilityProbe().probe("gedit")
+
+    assert result.profile.has_a11y is False
+    assert any("at-spi" in r.lower() or "a11y" in r.lower() for r in result.reasons)
+
+
 def test_probe_records_cli_via_pc_profile_binary_check():
     probe = _probe(cli_lookup=lambda app: None, known_binaries=["spotify", "code"])
     result = probe.probe("spotify")
