@@ -162,7 +162,8 @@ test('statusLine shows step progress only when both counters are present', () =>
 
 test('the demo script reduces to the expected story end state', () => {
   const clock = fixedClock();
-  const v = reduceAll(initialView(), DEMO_EVENTS, clock);
+  const hudEvents = DEMO_EVENTS.filter((e) => !e.queue);
+  const v = reduceAll(initialView(), hudEvents, clock);
   assert.equal(v.state, HudStates.DONE);
   assert.equal(v.stepIndex, null, 'done clears the step counter');
   assert.equal(v.transcript, 'open Chrome to YouTube and play my channel');
@@ -172,11 +173,25 @@ test('the demo script reduces to the expected story end state', () => {
   );
 });
 
-test('every demo event is a well-formed HudEvent', () => {
+test('every demo event is a well-formed HudEvent or queue snapshot', () => {
   for (const ev of DEMO_EVENTS) {
     const { delayMs, ...raw } = ev;
     assert.ok(Number.isFinite(delayMs) && delayMs >= 0, 'delayMs is a non-negative number');
+    if (raw.queue) continue; // queue frame: routed to queue.js, not reduce.js
     assert.doesNotThrow(() => normalizeEvent(raw), `bad demo event: ${JSON.stringify(raw)}`);
+  }
+});
+
+test('demo queue snapshots are well-formed {id, goal} frames', () => {
+  const queueFrames = DEMO_EVENTS.filter((e) => e.queue);
+  assert.ok(queueFrames.length >= 1, 'demo should exercise the Deferred Queue panel');
+  for (const frame of queueFrames) {
+    for (const item of frame.queue) {
+      assert.equal(typeof item.id, 'string');
+      assert.ok(item.id.length > 0, 'snapshot ids are non-empty');
+      assert.equal(typeof item.goal, 'string');
+      assert.ok(item.goal.trim().length > 0, 'snapshot goals are non-empty');
+    }
   }
 });
 

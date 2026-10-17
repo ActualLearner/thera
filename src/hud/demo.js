@@ -1,13 +1,13 @@
 /**
  * Thera HUD — demo script.
  *
- * A canned HudEvent sequence used by demo mode so the HUD can be exercised in a
+ * A canned event sequence used by demo mode so the HUD can be exercised in a
  * browser with no Agent Backend running. The shape of every event matches
- * `HudEvent` in backend/thera/contracts.py.
+ * `HudEvent` in backend/thera/contracts.py; the `queue` snapshots match the
+ * provisional QueueSnapshot frames the shell forwards to the HUD.
  *
  * Sequence: listening → executing (1/3) → executing (2/3) → trying_again →
- * executing (3/3) → done. This is the exact story ticket 02 asks to be
- * verifiable offline.
+ * executing (3/3) → done, with two goals queued mid-flight.
  */
 
 /**
@@ -17,6 +17,7 @@
  * @property {number} [step_index]
  * @property {number} [step_total]
  * @property {string} [detail]
+ * @property {string[]} [queue]   Deferred Queue snapshot (provisional frame)
  * @property {number} delayMs  How long to wait before emitting, for replay.
  */
 
@@ -42,7 +43,11 @@ export const DEMO_EVENTS = [
     detail: 'bash spotify',
   },
   {
-    delayMs: 900,
+    delayMs: 200,
+    queue: [{ id: 'b1', goal: "when you're done, open Gmail" }],
+  },
+  {
+    delayMs: 700,
     state: 'trying_again',
     detail: 'spotify exited 127 (command not found) — Tier 2 is replanning',
   },
@@ -52,6 +57,13 @@ export const DEMO_EVENTS = [
     step_index: 3,
     step_total: 3,
     detail: 'bash flatpak run com.spotify.Client',
+  },
+  {
+    delayMs: 200,
+    queue: [
+      { id: 'b1', goal: "when you're done, open Gmail" },
+      { id: 'b2', goal: 'after that, mute notifications' },
+    ],
   },
   {
     delayMs: 700,

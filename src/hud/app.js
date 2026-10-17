@@ -2,29 +2,31 @@
  * Thera HUD — DOM wiring.
  *
  * Two event sources, one sink:
- *   - real mode: the Rust shell pushes `HudEvent`s over Tauri's event channel.
+ *   - real mode: the Rust shell pushes `HudEvent`s over `hud-event` and
+ *     Deferred Queue snapshots (relayed from the Agent Backend sidecar) over
+ *     `queue-event`.
  *   - demo mode: `?demo=1` (or `?demo=<speed>`) replays the canned script in
  *     demo.js, so the HUD is verifiable by just opening index.html in a browser.
  *
- * All state lives in reduce.js; this file only turns a `HudView` into DOM.
+ * All state lives in reduce.js (HUD view) and queue.js (Deferred Queue); this
+ * file only turns that state into DOM.
  */
 
 import {
   STATE_PRESENTATION,
   initialView,
-  normalizeEvent,
   reduce,
   statusLine,
 } from './reduce.js';
+import { emptyQueue, cancelGoal, snapshot as snapshotQueue } from './queue.js';
 import { replayDemo } from './demo.js';
 
-/** Name emitted from Rust via `app.emit("hud-event", …)`. */
+/** Names emitted from Rust via `app.emit(...)`; see src-tauri/src/ipc.rs. */
 export const HUD_EVENT_NAME = 'hud-event';
+export const QUEUE_EVENT_NAME = 'queue-event';
 
-/**
- * The DOM handles, resolved lazily so this module can be imported in a
- * non-browser environment (tests) without throwing.
- */
+/** The DOM handles, resolved lazily so this module can be imported in a
+ * non-browser environment (tests) without throwing. */
 function dom() {
   return {
     hud: /** @type {HTMLElement} */ (document.getElementById('hud')),
@@ -41,30 +43,32 @@ function dom() {
 /** @type {import('./reduce.js').HudView} */
 let view = initialView();
 
+/** The Deferred Queue (see queue.js). */
+let deferredQueue = emptyQueue();
+
 /**
  * Render the whole view — cheap enough for a tray HUD, and avoids subtle
- * partial-update bugs. The log is the only growing list.
- * @param {import('./reduce.js').HudView} v
+ * partial-update bugs. The log and queue are the only growing lists.
  */
-export function render(v) {
+function render() {
   const el = dom();
-  const pres = STATE_PRESENTATION[v.state];
-  el.hud.dataset.state = v.state;
+  const pres = STATE_PRESENTATION[view.state];
+  el.hud.dataset.state = view.state;
   el.hud.dataset.tone = pres.tone;
-  el.status.textContent = statusLine(v);
+  el.status.textContent = statusLine(view);
 
-  if (v.transcript) {
-    el.transcript.textContent = v.transcript;
+  if (view.transcript) {
+    el.transcript.textContent = view.transcript;
     el.transcript.hidden = false;
   } else {
     el.transcript.hidden = true;
   }
 
-  el.log.replaceChildren(...v.log.map(logRow));
-  el.logEmpty.hidden = v.log.length > 0;
+  el.log.replaceChildren(...view.log.map(logRow));
+  el.logEmpty.hidden = view.log.length > 0;
 
-  el.queue.replaceChildren(...v.deferred.map(queueRow));
-  el.queueEmpty.hidden = v.deferred.length > 0;
+  el.queue.replaceChildren(...deferredQueue.goals.map((g) => queueRow(g)));
+  el.queueEmpty.hidden = deferredQueue.goals.length > 0;
 }
 
 /** @param {import('./reduce.js').LogEntry} entry */
@@ -88,24 +92,51 @@ function logRow(entry) {
   return li;
 }
 
-/** @param {import('./reduce.js').DeferredItem} item */
+/** @param {{id: string, goal: string}} item */
 function queueRow(item) {
   const li = document.createElement('li');
-  li.textContent = item.goal;
+  li.dataset.goalId = item.id;
+
+  const g = document.createElement('span');
+  g.className = 'g';
+  g.textContent = item.goal;
+
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'hud__cancel';
+  cancel.textContent = 'Cancel';
+  cancel.dataset.goalId = item.id;
+  cancel.setAttribute('aria-label', `Cancel queued goal: ${item.goal}`);
+  cancel.addEventListener('click', () => onQueueCancel(item.id));
+
+  li.append(g, cancel);
   return li;
 }
 
-/** Local-time HH:MM:SS for the log gutter. */
-function formatClock(ms) {
-  const d = new Date(ms);
-  const p = (n) => String(n).padStart(2, '0');
-  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+/** One queue cancel: optimistic local update, then tell the Agent Backend. */
+function onQueueCancel(id) {
+  deferredQueue = cancelGoal(deferredQueue, id);
+  render();
+  // Best-effort: the shell decides whether the sidecar is alive. The next
+  // `queue-event` snapshot from the backend is the source of truth.
+  invokeShell('cancel_goal', { goalId: id }).catch((err) => {
+    console.error('[thera-hud] cancel_goal failed', err);
+  });
 }
 
 /**
- * The single entry point every source funnels through.
- * @param {unknown} rawEvent
+ * Call a Desktop Shell command via Tauri. Resolves to null when not running
+ * inside Tauri (e.g. opened as a file:// page in demo mode).
  */
+async function invokeShell(cmd, args) {
+  const tauri = /** @type {any} */ (globalThis).__TAURI__;
+  if (tauri?.core?.invoke) {
+    return tauri.core.invoke(cmd, args);
+  }
+  return null;
+}
+
+/** The single entry point every HudEvent source funnels through. */
 export function ingest(rawEvent) {
   try {
     view = reduce(view, rawEvent);
@@ -114,7 +145,20 @@ export function ingest(rawEvent) {
     console.error('[thera-hud] bad HudEvent', rawEvent, err);
     return;
   }
-  render(view);
+  render();
+}
+
+/**
+ * One Deferred Queue snapshot from the shell (`queue-event` payload:
+ * `{"queue": [...]}`). Best-effort: anything that is not an array is ignored.
+ */
+export function ingestQueue(raw) {
+  const goals = raw && Array.isArray(raw.queue)
+    ? raw.queue
+    : Array.isArray(raw) ? raw : null;
+  if (goals === null) return;
+  deferredQueue = snapshotQueue(deferredQueue, goals);
+  render();
 }
 
 /** Test seam: current view snapshot. */
@@ -122,10 +166,20 @@ export function currentView() {
   return view;
 }
 
-/** Test seam: reset to the initial view. */
+/** Test seam: current queue snapshot. */
+export function currentQueue() {
+  return deferredQueue;
+}
+
+/** Test seam: reset to the initial state. */
 export function reset() {
   view = initialView();
-  render(view);
+  deferredQueue = emptyQueue();
+  try {
+    render();
+  } catch {
+    // Imported for tests without a DOM: state resets, rendering is skipped.
+  }
 }
 
 /** Parse `?demo=1` / `?demo=2.5` from the location. */
@@ -138,32 +192,49 @@ export function demoConfig(search = location.search) {
 }
 
 /**
- * Subscribe to the Rust shell's event channel. Resolves to an unsubscribe fn,
- * or null when not running inside Tauri (e.g. opened as a file:// page).
+ * Route one demo event to the right sink (HudEvent vs queue snapshot).
+ * @param {{delayMs: number, queue?: string[]}} ev
+ */
+function demoSink(ev) {
+  const { delayMs, ...rest } = ev;
+  if (rest.queue) {
+    ingestQueue(rest);
+  } else {
+    ingest(rest);
+  }
+}
+
+/**
+ * Subscribe to the Rust shell's channels via `withGlobalTauri`
+ * (window.__TAURI__). Resolves to an unsubscribe fn, or null when not running
+ * inside Tauri (e.g. opened as a file:// page).
  */
 async function connectTauri() {
-  // Imported dynamically so a plain browser never tries to load the IPC code.
-  let listen;
-  try {
-    ({ listen } = await import('@tauri-apps/api/event'));
-  } catch {
+  const tauri = /** @type {any} */ (globalThis).__TAURI__;
+  if (!tauri?.event?.listen || !tauri?.core?.invoke) {
     return null;
   }
-  if (typeof listen !== 'function') return null;
-  return listen(HUD_EVENT_NAME, (e) => ingest(e.payload));
+  const unHud = await tauri.event.listen(HUD_EVENT_NAME, (e) => ingest(e.payload));
+  const unQ = await tauri.event.listen(QUEUE_EVENT_NAME, (e) => ingestQueue(e.payload));
+  return () => {
+    unHud();
+    unQ();
+  };
 }
 
 /** Boot: wire the selected source. */
 export async function start() {
-  const el = dom();
-  render(view);
+  try {
+    render();
+  } catch (err) {
+    // Non-DOM environment (tests): nothing to render, state already initial.
+    console.error('[thera-hud] render at boot failed', err);
+    return;
+  }
 
   const { enabled, speed } = demoConfig();
   if (enabled) {
-    el.demo.hidden = false;
-    el.demo.addEventListener('click', () => replayOnce(speed));
-    replayOnce(speed);
-    return;
+    return startDemo(speed);
   }
 
   const unlisten = await connectTauri();
@@ -171,20 +242,23 @@ export async function start() {
     // Not in Tauri and no demo flag: fall back to the demo so the page is never
     // a blank window. This is a dev convenience, not production behaviour.
     console.info('[thera-hud] no Tauri event bridge; falling back to demo replay');
-    el.demo.hidden = false;
-    el.demo.addEventListener('click', () => replayOnce(speed));
-    replayOnce(speed);
+    startDemo(speed);
   }
 }
+
+function startDemo(speed) {
+  const el = dom();
+  el.demo.hidden = false;
+  el.demo.addEventListener('click', () => replayOnce(speed));
+  replayOnce(speed);
+}
+
 let cancelReplay = null;
 
 function replayOnce(speed) {
   if (cancelReplay) cancelReplay();
   reset();
-  cancelReplay = replayDemo((ev) => {
-    const { delayMs, ...raw } = ev;
-    ingest(raw);
-  }, { speed });
+  cancelReplay = replayDemo(demoSink, { speed });
 }
 
 // Auto-start only in a real DOM document; importing for tests won't boot it.

@@ -209,8 +209,45 @@ body {
 }
 
 .hud__queue {
-  color: var(--text-faint);
+  color: var(--text-dim);
   font-size: 12px;
+}
+
+.hud__queue li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.03);
+}
+
+.hud__queue li:last-child {
+  border-bottom: 0;
+}
+
+.hud__queue .g {
+  flex: 1 1 auto;
+  word-break: break-word;
+}
+
+.hud__cancel {
+  flex: none;
+  border: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-elev);
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.hud__cancel:hover {
+  color: var(--halt);
+}
+
+.hud__badge {
+  display: none; /* retired: the Deferred Queue panel is real now */
 }
 
 .hud__empty {

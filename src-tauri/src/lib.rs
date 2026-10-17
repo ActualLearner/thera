@@ -20,7 +20,11 @@ use tauri::Manager;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
-        .invoke_handler(tauri::generate_handler![hud::toggle_hud, sidecar::sidecar_status])
+        .invoke_handler(tauri::generate_handler![
+            hud::toggle_hud,
+            sidecar::sidecar_status,
+            sidecar::cancel_goal,
+        ])
         .setup(|app| {
             // The HUD starts hidden; the tray is the sole entry point.
             tray::install(app.handle())?;

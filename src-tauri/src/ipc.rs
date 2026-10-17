@@ -27,7 +27,7 @@ pub enum HudState {
 ///
 /// Optional fields are omitted from the JSON when `None` so the frontend's
 /// "sticky field" reduction (see `src/hud/reduce.js`) behaves as designed.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HudEvent {
     pub state: HudState,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -38,6 +38,64 @@ pub struct HudEvent {
     pub step_total: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+}
+
+/// PROVISIONAL wire format: one command from the Desktop Shell to the Agent
+/// Backend, one JSON line per write, on the sidecar's stdin. The frozen
+/// contracts only cover the backend → HUD direction; this stdin shape is
+/// owned by ticket 02 and ticket 11 (Deferred Queue cancel) until the
+/// sidecar protocol is pinned. Keep single-line JSON always.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "type")]
+pub enum BackendCommand {
+    /// Cancel one queued goal (HUD "cancel" button on the Deferred Queue).
+    CancelGoal { goal_id: String },
+}
+
+/// The other side of [`HudEvent`]: goals currently sitting in the Deferred
+/// Queue, as a FIFO list; the first entry runs next. Each goal carries a
+/// backend-assigned Stable `id` that the HUD echoes back on
+/// [`BackendCommand::CancelGoal`] — the shell never invents ids.
+/// Sent as `{"queue":[{id, goal}, …]}` on the sidecar's stdout.
+/// PROVISIONAL: specified by tickets 02/11, not part of frozen contracts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueGoal {
+    pub id: String,
+    pub goal: String,
+}
+
+/// Wire frame: `{"queue": [...]}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueSnapshot {
+    #[serde(rename = "queue")]
+    pub goals: Vec<QueueGoal>,
+}
+
+/// Any single JSON line the Agent Backend may put on stdout.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum BackendFrame {
+    Event(HudEvent),
+    Queue(QueueSnapshot),
+}
+
+/// Name of the Tauri event channel carrying [`QueueSnapshot`]s to the HUD
+/// Deferred Queue panel.
+pub const QUEUE_EVENT_CHANNEL: &str = "queue-event";
+
+/// Best-effort parse of one backend stdout line into a [`BackendFrame`].
+///
+/// Lines that are not JSON, or are JSON that is neither a HudEvent nor a
+/// queue snapshot, are ignored (logged upstream, never fatal).
+pub fn parse_backend_frame(line: &str) -> Option<BackendFrame> {
+    if !line.starts_with('{') {
+        return None;
+    }
+    match serde_json::from_str::<BackendFrame>(line) {
+        Ok(frame @ BackendFrame::Event(_)) => Some(frame),
+        Ok(frame @ BackendFrame::Queue(_)) => Some(frame),
+        Err(_) => None,
+    }
 }
 
 impl HudEvent {
@@ -106,5 +164,61 @@ mod tests {
             json,
             "{\"state\":\"executing\",\"step_index\":2,\"step_total\":3,\"detail\":\"bash spotify\"}"
         );
+    }
+
+    #[test]
+    fn an_hud_event_line_parses_as_an_event_frame() {
+        let frame = parse_backend_frame("{\"state\":\"executing\",\"step_index\":1,\"step_total\":3}").unwrap();
+        match frame {
+            BackendFrame::Event(ev) => {
+                assert_eq!(ev.state, HudState::Executing);
+                assert_eq!(ev.step_index, Some(1));
+            }
+            _ => panic!("expected event frame"),
+        }
+        assert!(parse_backend_frame("plain log line").is_none());
+        // An object that is neither a HudEvent nor a queue snapshot is noise.
+        assert!(parse_backend_frame("{\"not\":\"a frame\"}").is_none());
+    }
+
+    #[test]
+    fn a_queue_snapshot_line_parses_as_a_queue_frame() {
+        let frame = parse_backend_frame(
+            "{\"queue\":[{\"id\":\"q1\",\"goal\":\"open Spotify after this\"},{\"id\":\"q2\",\"goal\":\"resize the window\"}]}",
+        )
+        .unwrap();
+        match frame {
+            BackendFrame::Queue(q) => assert_eq!(
+                q.goals,
+                vec![
+                    QueueGoal {
+                        id: "q1".into(),
+                        goal: "open Spotify after this".into(),
+                    },
+                    QueueGoal {
+                        id: "q2".into(),
+                        goal: "resize the window".into(),
+                    }
+                ]
+            ),
+            _ => panic!("expected queue frame"),
+        }
+        // An empty queue is still a queue.
+        match parse_backend_frame("{\"queue\":[]}") {
+            Some(BackendFrame::Queue(q)) => assert!(q.goals.is_empty()),
+            _ => panic!("expected empty queue frame"),
+        }
+    }
+
+    #[test]
+    fn a_cancel_command_round_trips_and_rejects_unknowns() {
+        let cmd = BackendCommand::CancelGoal {
+            goal_id: "g1".into(),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert_eq!(json, "{\"type\":\"cancel_goal\",\"goal_id\":\"g1\"}");
+        let back: BackendCommand = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, cmd);
+        assert!(serde_json::from_str::<BackendCommand>("{\"type\":\"delete_everything\"}").is_err());
     }
 }

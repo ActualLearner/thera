@@ -1,6 +1,6 @@
 //! HUD window control and backend → frontend event emission.
 
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::ipc::{HudEvent, HUD_EVENT_CHANNEL};
 
@@ -8,7 +8,7 @@ use crate::ipc::{HudEvent, HUD_EVENT_CHANNEL};
 pub const HUD_LABEL: &str = "hud";
 
 /// Show and focus the HUD, unminimising it if needed.
-pub fn show<R: Runtime>(app: &AppHandle<R>) {
+pub fn show (app: &AppHandle) {
     if let Some(win) = app.get_webview_window(HUD_LABEL) {
         let _ = win.unminimize();
         let _ = win.show();
@@ -17,14 +17,14 @@ pub fn show<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// Hide the HUD window if it exists.
-pub fn hide<R: Runtime>(app: &AppHandle<R>) {
+pub fn hide (app: &AppHandle) {
     if let Some(win) = app.get_webview_window(HUD_LABEL) {
         let _ = win.hide();
     }
 }
 
 /// Show the HUD if hidden, hide it if visible. This is what a tray click does.
-pub fn toggle<R: Runtime>(app: &AppHandle<R>) {
+pub fn toggle (app: &AppHandle) {
     let Some(win) = app.get_webview_window(HUD_LABEL) else {
         return;
     };
@@ -46,14 +46,25 @@ pub fn toggle<R: Runtime>(app: &AppHandle<R>) {
 ///
 /// Emission failures are logged, never propagated: a missing webview must not
 /// take down the shell or the sidecar supervisor.
-pub fn emit<R: Runtime>(app: &AppHandle<R>, event: &HudEvent) {
+pub fn emit(app: &AppHandle, event: &HudEvent) {
     if let Err(err) = app.emit(HUD_EVENT_CHANNEL, event) {
         eprintln!("[thera-shell] failed to emit {event:?}: {err}");
     }
 }
 
+/// Push any serializable payload over a named channel. Best-effort like
+/// [`emit`].
+pub fn emit_on<T: serde::Serialize>(app: &AppHandle, channel: &str, payload: &T)
+where
+    T: serde::Serialize,
+{
+    if let Err(err) = app.emit(channel, payload) {
+        eprintln!("[thera-shell] failed to emit {channel}: {err}");
+    }
+}
+
 /// Tauri command: toggle the HUD from the frontend (e.g. a keyboard shortcut).
 #[tauri::command]
-pub fn toggle_hud<R: Runtime>(app: AppHandle<R>) {
+pub fn toggle_hud (app: AppHandle) {
     toggle(&app);
 }

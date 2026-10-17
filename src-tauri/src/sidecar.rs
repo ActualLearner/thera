@@ -15,12 +15,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Manager};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
 use crate::hud;
-use crate::ipc::{HudEvent, HudState};
+use crate::ipc::{parse_backend_frame, BackendCommand, BackendFrame, HudEvent, HudState, QUEUE_EVENT_CHANNEL};
 
 /// Sidecar program name, without the target-triple suffix.
 pub const SIDECAR_NAME: &str = "thera-backend";
@@ -89,6 +89,30 @@ impl Supervisor {
         self.inner.clone().spawn();
     }
 
+    /// Send a [`BackendCommand`] to the sidecar's stdin (one JSON line).
+    ///
+    /// Best-effort and failure-blind by design: a missing or dying sidecar
+    /// makes the command silently lost, never crashes the shell. The caller
+    /// can check [`Supervisor::status`] for health if it cares.
+    pub fn send_command(&self, command: &BackendCommand) {
+        let mut child = self.inner.child.lock().unwrap();
+        match child.as_mut() {
+            Some(c) => {
+                let mut json = serde_json::to_string(command).unwrap_or_else(|e| {
+                    eprintln!("[thera-shell] command serialization failed: {e}");
+                    String::new()
+                });
+                json.push('\n');
+                if let Err(err) = c.write(json.as_bytes()) {
+                    eprintln!("[thera-shell] backend command {command:?} not delivered: {err}");
+                }
+            }
+            None => {
+                eprintln!("[thera-shell] backend command {command:?} ignored: no sidecar running");
+            }
+        }
+    }
+
     /// Stop supervision permanently and kill the child. Used on Quit.
     pub fn stop(&self) {
         *self.inner.intent.lock().unwrap() = Intent::Stop;
@@ -147,11 +171,20 @@ impl Inner {
                                             continue;
                                         }
                                         eprintln!("[thera-backend] {line}");
-                                        // The backend speaks JSON HudEvents on
-                                        // stdout; forward any it emits. Plain
-                                        // log lines are ignored here.
-                                        if let Some(ev) = parse_hud_event(line) {
-                                            hud::emit(&me.app, &ev);
+                                        // The backend speaks JSON lines on
+                                        // stdout: HudEvents and (provisional)
+                                        // queue snapshots. Plain log lines go
+                                        // to the shell log only.
+                                        match parse_backend_frame(line) {
+                                            Some(BackendFrame::Event(ev)) => {
+                                                hud::emit(&me.app, &ev)
+                                            }
+                                            Some(BackendFrame::Queue(q)) => hud::emit_on(
+                                                &me.app,
+                                                QUEUE_EVENT_CHANNEL,
+                                                &q,
+                                            ),
+                                            None => {}
                                         }
                                     }
                                 }
@@ -193,45 +226,50 @@ impl Inner {
         }
 
         let uptime = now_ms().saturating_sub(self.started_at_ms.load(Ordering::SeqCst));
-        if uptime >= HEALTHY_UPTIME.as_millis() as u64 {
-            self.consecutive_failures.store(0, Ordering::SeqCst);
-        }
-        let failures = self.consecutive_failures.fetch_add(1, Ordering::SeqCst) + 1;
+        let plan = death_plan(Duration::from_millis(uptime), self.consecutive_failures.load(Ordering::SeqCst));
+        let failures = match plan {
+            DeathPlan::Restart { failures, .. } => {
+                self.consecutive_failures.store(failures, Ordering::SeqCst);
+                failures
+            }
+            DeathPlan::GiveUp => MAX_CONSECUTIVE_FAILURES + 1,
+        };
         let detail = format!(
             "Agent Backend exited (code {code:?}, signal {signal:?}) — restart {failures}/{MAX_CONSECUTIVE_FAILURES}"
         );
         eprintln!("[thera-shell] {detail}");
         *self.last_error.lock().unwrap() = Some(detail.clone());
 
-        if failures > MAX_CONSECUTIVE_FAILURES {
-            hud::emit(
-                &self.app,
-                &HudEvent {
-                    detail: Some("Agent Backend keeps crashing — giving up. Check logs.".into()),
-                    ..HudEvent::state_only(HudState::Stopped)
-                },
-            );
-            return;
-        }
-
-        // Surface the crash to the HUD, then respawn after a backoff.
-        hud::emit(
-            &self.app,
-            &HudEvent {
-                detail: Some(detail),
-                ..HudEvent::state_only(HudState::Stopped)
-            },
-        );
-
-        let backoff = backoff_for(failures);
-        let me = Arc::clone(self);
-        tauri::async_runtime::spawn(async move {
-            sleep(backoff).await;
-            if *me.intent.lock().unwrap() != Intent::Stop {
-                me.restarts.fetch_add(1, Ordering::SeqCst);
-                me.clone().spawn();
+        // Surface the crash to the HUD even when giving up, so the user sees
+        // why the shell stopped working rather than silently going dead.
+        match plan {
+            DeathPlan::Restart { backoff, .. } => {
+                hud::emit(
+                    &self.app,
+                    &HudEvent {
+                        detail: Some(detail),
+                        ..HudEvent::state_only(HudState::Stopped)
+                    },
+                );
+                let me = Arc::clone(self);
+                tauri::async_runtime::spawn(async move {
+                    sleep(backoff).await;
+                    if *me.intent.lock().unwrap() != Intent::Stop {
+                        me.restarts.fetch_add(1, Ordering::SeqCst);
+                        me.clone().spawn();
+                    }
+                });
             }
-        });
+            DeathPlan::GiveUp => {
+                hud::emit(
+                    &self.app,
+                    &HudEvent {
+                        detail: Some("Agent Backend keeps crashing — giving up. Check logs.".into()),
+                        ..HudEvent::state_only(HudState::Stopped)
+                    },
+                );
+            }
+        }
     }
 
     fn on_spawn_failed(self: &Arc<Self>, err: &str) {
@@ -262,13 +300,41 @@ fn backoff_for(failures: u32) -> Duration {
     shifted.min(MAX_BACKOFF)
 }
 
-/// Best-effort parse of one backend stdout line into a [`HudEvent`].
-/// Lines that are not JSON, or not a valid event, are ignored.
-fn parse_hud_event(line: &str) -> Option<HudEvent> {
-    if !line.starts_with('{') {
-        return None;
+/// What the supervisor should do after the sidecar died unexpectedly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeathPlan {
+    /// The consecutive-failure allowance is exhausted; stop respawning.
+    GiveUp,
+    /// Respawn after `backoff`; `failures` is the post-death consecutive
+    /// count (reset to 1 if the previous run was healthy) so the caller
+    /// persists exactly what the decision implies.
+    Restart {
+        failures: u32,
+        backoff: Duration,
+    },
+}
+
+/// Decide what to do after an unrequested sidecar death.
+///
+/// Pure and injectable-time-of-death (the caller supplies the observed
+/// uptime), so it can be tested headlessly. `consecutive_failures` is the
+/// count from *before* this death.
+pub(crate) fn death_plan(uptime: Duration, consecutive_failures: u32) -> DeathPlan {
+    // A backend that stayed up for HEALTHY_UPTIME starts a fresh failure
+    // allowance: slow-but-working backends must not tip over the cap.
+    let failures = if uptime >= HEALTHY_UPTIME {
+        0
+    } else {
+        consecutive_failures
+    } + 1;
+    if failures > MAX_CONSECUTIVE_FAILURES {
+        DeathPlan::GiveUp
+    } else {
+        DeathPlan::Restart {
+            failures,
+            backoff: backoff_for(failures),
+        }
     }
-    serde_json::from_str::<HudEvent>(line).ok()
 }
 
 fn now_ms() -> u64 {
@@ -286,8 +352,19 @@ async fn sleep(d: Duration) {
 
 /// Tauri command: report sidecar health to the HUD.
 #[tauri::command]
-pub fn sidecar_status<R: Runtime>(app: AppHandle<R>) -> Option<SidecarStatus> {
+pub fn sidecar_status (app: AppHandle) -> Option<SidecarStatus> {
     app.try_state::<Supervisor>().map(|s| s.status())
+}
+
+/// Tauri command: forward one Deferred Queue cancel from the HUD to the
+/// Agent Backend's stdin. Best-effort; see [`Supervisor::send_command`].
+#[tauri::command]
+pub fn cancel_goal(app: AppHandle, goal_id: String) {
+    if let Some(sup) = app.try_state::<Supervisor>() {
+        sup.send_command(&BackendCommand::CancelGoal { goal_id });
+    } else {
+        eprintln!("[thera-shell] cancel_goal ignored: no supervisor running");
+    }
 }
 
 #[cfg(test)]
@@ -303,19 +380,34 @@ mod tests {
     }
 
     #[test]
-    fn parse_hud_event_accepts_contract_json_and_rejects_noise() {
-        let ev =
-            parse_hud_event("{\"state\":\"executing\",\"step_index\":1,\"step_total\":3}").unwrap();
-        assert_eq!(ev.state, HudState::Executing);
-        assert_eq!(ev.step_index, Some(1));
-        assert!(parse_hud_event("plain log line").is_none());
-        assert!(parse_hud_event("{\"not\":\"an event\"}").is_none());
+    fn healthy_uptime_resets_the_failure_count_before_deciding() {
+        // Five consecutive crashes put the supervisor one death from giving up;
+        // a backend that then stays up long enough gets a fresh allowance and
+        // starts over at the initial backoff.
+        let plan = death_plan(HEALTHY_UPTIME, MAX_CONSECUTIVE_FAILURES);
+        assert_eq!(
+            plan,
+            DeathPlan::Restart {
+                failures: 1,
+                backoff: INITIAL_BACKOFF
+            }
+        );
     }
 
     #[test]
-    fn parse_hud_event_reads_trying_again() {
-        let ev = parse_hud_event("{\"state\":\"trying_again\",\"detail\":\"replanning\"}").unwrap();
-        assert_eq!(ev.state, HudState::TryingAgain);
-        assert_eq!(ev.detail.as_deref(), Some("replanning"));
+    fn a_crash_storm_gives_up_once_the_allowance_is_exhausted() {
+        // Uptime shorter than HEALTHY_UPTIME: the failures keep counting.
+        assert_eq!(
+            death_plan(Duration::from_secs(1), MAX_CONSECUTIVE_FAILURES),
+            DeathPlan::GiveUp
+        );
+        // One death below the cap still restarts: backoff 500ms × 2⁴ = 8s.
+        assert_eq!(
+            death_plan(Duration::from_secs(1), MAX_CONSECUTIVE_FAILURES - 1),
+            DeathPlan::Restart {
+                failures: MAX_CONSECUTIVE_FAILURES,
+                backoff: Duration::from_secs(8)
+            }
+        );
     }
 }

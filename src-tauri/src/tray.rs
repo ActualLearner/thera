@@ -6,7 +6,7 @@
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Manager};
 
 use crate::{hud, sidecar};
 
@@ -16,7 +16,7 @@ const MENU_RESTART_BACKEND: &str = "restart-backend";
 const MENU_QUIT: &str = "quit";
 
 /// Install the tray icon. Called once from `Builder::setup`.
-pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+pub fn install (app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, MENU_OPEN_HUD, "Open HUD", true, None::<&str>)?;
     let restart = MenuItem::with_id(app, MENU_RESTART_BACKEND, "Restart backend", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, MENU_QUIT, "Quit Thera", true, None::<&str>)?;
