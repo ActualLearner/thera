@@ -280,3 +280,170 @@ class TestFlushTrigger:
         # ~3k-token live window flushing at 50% of a ~6k context; documents
         # the ADR-0002 default, not a random magic number.
         assert DEFAULT_CONTEXT_WINDOW_TOKENS == 6000
+
+
+# ---------------------------------------------------------------------------
+# Seam 4 — Compact Summary: refresh, rolling digest, honest degradation
+# ---------------------------------------------------------------------------
+
+
+def _recording_summarizer(digests: list[str], texts: list[str]):
+    def summarizer(digest: str) -> str:
+        digests.append(digest)  # record exactly what Nano received
+        text = f"summary of window #{len(digests)}"
+        texts.append(text)
+        return text
+
+    return summarizer
+
+
+def _seed_summary(tmp_path, text: str) -> None:
+    db = tmp_path / "memory" / "episodes.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    summary = db.parent / "episodes.compact_summary.txt"
+    summary.write_text(text, encoding="utf-8")
+
+
+def _boom(_digest: str) -> str:
+    raise RuntimeError("nano is down")
+
+
+class TestCompactSummary:
+    def test_flush_refreshes_summary_and_round_trips_to_disk(self, tmp_path):
+        digests: list[str] = []
+        texts: list[str] = []
+        runs: list = []
+
+        def schedule_async(run):  # synchronous: capture and execute inline
+            runs.append(run)
+            run()
+
+        store = _store(
+            tmp_path,
+            summarizer=_recording_summarizer(digests, texts),
+            schedule_async=schedule_async,
+        )
+        eps = [_episode("alpha turn one"), _episode("bravo turn two")]
+        for ep in eps:
+            store.append(ep)
+        store.flush_live_window()
+
+        # One refresh, with the rolling digest: no prior summary yet, so the
+        # digest is just the flushed transcripts in flush order.
+        assert len(digests) == 1
+        assert digests[0] == "alpha turn one\nbravo turn two"
+        assert store.compact_summary() == texts[0]
+
+        # A fresh store on the same path reads the same summary from disk.
+        reopened = _store(tmp_path)
+        assert reopened.compact_summary() == texts[0]
+
+    def test_rolling_digest_starts_from_the_first_summary(self, tmp_path):
+        digests: list[str] = []
+        texts: list[str] = []
+        store = _store(
+            tmp_path,
+            summarizer=_recording_summarizer(digests, texts),
+            schedule_async=lambda run: run(),
+        )
+        for i in range(2):
+            store.append(_episode(f"first window turn {i}"))
+        store.flush_live_window()
+        first_summary = texts[0]
+
+        for i in range(2):
+            store.append(_episode(f"second window turn {i}"))
+        store.flush_live_window()
+
+        assert len(digests) == 2
+        # Roll: the prior summary leads, and only the newly flushed
+        # transcripts are appended after it.
+        assert digests[1] == (
+            first_summary + "\n" + "second window turn 0\nsecond window turn 1"
+        )
+        assert digests[1].startswith(first_summary)
+        # No duplication: already-summarized episodes are carried forward
+        # only inside the prior summary text — the tail after that prefix
+        # is exactly the newly flushed transcripts, nothing re-added.
+        tail = digests[1][len(first_summary):]
+        assert tail == "\n" + "second window turn 0\nsecond window turn 1"
+        assert digests[1].count("second window turn 0") == 1
+
+    def test_without_summarizer_flush_still_works_and_summary_is_none(
+        self, tmp_path
+    ):
+        store = _store(tmp_path)  # no summarizer, default scheduler
+        eps = [_episode(f"no summary expected {i}") for i in range(2)]
+        for ep in eps:
+            store.append(ep)
+
+        store.flush_live_window()  # must not raise
+
+        assert store.live_window() == []  # flush still clears the window
+        assert [e.transcript for e in store.search("no summary", limit=10)] == [
+            e.transcript for e in reversed(eps)
+        ]
+        assert store.compact_summary() is None
+
+
+class TestSummarizerDegradation:
+    @pytest.mark.parametrize(
+        "bad",
+        [_boom, lambda _digest: b"binary", lambda _digest: ""],
+        ids=["raises", "bytes-garbage", "empty-string"],
+    )
+    def test_bad_summarizer_never_breaks_flush_and_keeps_prior_summary(
+        self, tmp_path, bad
+    ):
+        prior = "the previous honest summary"
+        _seed_summary(tmp_path, prior)
+        store = _store(
+            tmp_path,
+            summarizer=bad,
+            schedule_async=lambda run: run(),  # run the failure inline
+        )
+
+        store.append(_episode("turn through a broken summarizer"))
+        store.flush_live_window()  # must not propagate the failure
+
+        # The window did flush (the episode is durable) ...
+        assert store.live_window() == []
+        assert len(store.search("broken summarizer", limit=5)) == 1
+        # ... and the previous summary survives untouched.
+        assert store.compact_summary() == prior
+
+
+class TestCorruptDb:
+    def test_garbage_file_degrades_to_memory_and_retains_the_window(
+        self, tmp_path
+    ):
+        db = tmp_path / "memory" / "episodes.db"
+        db.parent.mkdir(parents=True, exist_ok=True)
+        db.write_bytes(b"this is not a sqlite database\n" * 4)
+
+        store = EpisodeStore(path=db, clock=FakeClock())  # must not raise
+
+        assert store.live_window() == []
+
+        ep = _episode("turn in a broken regime")
+        store.append(ep)
+        assert [e.transcript for e in store.live_window()] == [
+            "turn in a broken regime"
+        ]
+
+        # Flush cannot persist anything, so it must not drop the data: the
+        # window is retained for a later flush, never cleared.
+        store.flush_live_window()
+        assert store.live_window() == [ep]
+
+        # And search honestly claims nothing was ever recalled.
+        assert store.search("broken") == []
+
+
+class TestDefaultScheduler:
+    def test_without_the_hook_the_thread_scheduler_is_wired(self, tmp_path):
+        store = _store(tmp_path)
+        assert store._schedule_async is EpisodeStore._default_schedule_async
+
+        injected = _store(tmp_path, schedule_async=lambda run: run())
+        assert injected._schedule_async is not EpisodeStore._default_schedule_async
