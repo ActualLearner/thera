@@ -7,6 +7,7 @@ no test touches the real ``~/.thera``.
 
 from __future__ import annotations
 
+import threading
 from typing import Callable
 
 import pytest
@@ -281,6 +282,17 @@ class TestFlushTrigger:
         # the ADR-0002 default, not a random magic number.
         assert DEFAULT_CONTEXT_WINDOW_TOKENS == 6000
 
+    @pytest.mark.parametrize("bad", [0, -1], ids=["zero", "negative"])
+    def test_context_window_must_be_positive(self, tmp_path, bad):
+        # A non-positive window would silently disable persistence with an
+        # unbounded in-memory window — a constructor misuse fails loud.
+        with pytest.raises(ValueError):
+            EpisodeStore(path=tmp_path / "memory" / "episodes.db", context_window=bad)
+
+    def test_positive_context_window_constructs(self, tmp_path):
+        store = EpisodeStore(path=tmp_path / "memory" / "episodes.db", context_window=1)
+        assert store.context_window == 1
+
 
 # ---------------------------------------------------------------------------
 # Seam 4 — Compact Summary: refresh, rolling digest, honest degradation
@@ -368,6 +380,96 @@ class TestCompactSummary:
         tail = digests[1][len(first_summary):]
         assert tail == "\n" + "second window turn 0\nsecond window turn 1"
         assert digests[1].count("second window turn 0") == 1
+
+    def test_summary_refresh_rolls_from_the_prior_at_run_time(self, tmp_path):
+        digests: list[str] = []
+        texts: list[str] = []
+        runs: list = []
+        store = _store(
+            tmp_path,
+            summarizer=_recording_summarizer(digests, texts),
+            schedule_async=lambda run: runs.append(run),  # captured, not run
+        )
+        store.append(_episode("first window turn 0"))
+        store.flush_live_window()
+        store.append(_episode("second window turn 0"))
+        store.flush_live_window()
+
+        # Two flushes landed before either refresh ran: nothing has been
+        # asked of Nano yet, and no prior summary exists on disk.
+        assert len(runs) == 2
+        assert digests == []
+
+        runs[0]()
+        runs[1]()  # must roll from the summary the first hook just wrote
+
+        assert digests[0] == "first window turn 0"
+        # The second hook re-reads the prior at run time, so its digest is
+        # the first hook's summary text plus only the second flush's turn —
+        # computed at flush time instead of run time, it would be stale and
+        # silently drop a window from the chain.
+        assert digests[1] == texts[0] + "\n" + "second window turn 0"
+        assert store.compact_summary() == texts[1]
+
+    def test_concurrent_refreshes_never_lose_a_roll(self, tmp_path):
+        digests: list[str] = []
+        marker_one = "alpha window marker"
+        marker_two = "bravo window marker"
+        gate = threading.Barrier(2)
+
+        def summarizer(digest: str) -> str:
+            digests.append(digest)  # record exactly what Nano received
+            try:
+                gate.wait(timeout=2.0)  # stall both writers so they overlap
+            except threading.BrokenBarrierError:
+                # A single serialized lock cannot let both arrivals coincide;
+                # the first waiter times out and the second crosses a broken
+                # gate — either order still exercises the overlap.
+                pass
+            return "rolled: " + digest
+
+        runs: list = []
+        store = _store(
+            tmp_path,
+            summarizer=summarizer,
+            schedule_async=lambda run: runs.append(run),
+        )
+        store.append(_episode(marker_one))
+        store.flush_live_window()
+        store.append(_episode(marker_two))
+        store.flush_live_window()
+
+        errors: list[BaseException] = []
+
+        def driver(hook) -> None:
+            try:
+                hook()
+            except BaseException as exc:  # surface anything that escapes
+                errors.append(exc)
+
+        threads = [threading.Thread(target=driver, args=(hook,)) for hook in runs]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=5.0)
+        # Defensive: a hung join must fail the test, never hang the suite.
+        assert all(not thread.is_alive() for thread in threads)
+
+        assert errors == []
+        assert len(digests) == 2
+        # The final file on disk must carry the roll of both windows: the
+        # last writer's digest starts from the first writer's summary text.
+        final = store.compact_summary()
+        assert final is not None
+        assert marker_one in final
+        assert marker_two in final
+        # A unique-per-write tmp also means no shared-tmp litter afterwards.
+        litter = [
+            p
+            for p in store.summary_path.parent.iterdir()
+            if p.name.endswith(".tmp")
+        ]
+        assert litter == []
 
     def test_without_summarizer_flush_still_works_and_summary_is_none(
         self, tmp_path

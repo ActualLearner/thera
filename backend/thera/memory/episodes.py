@@ -22,6 +22,12 @@ never blocked: flush itself is synchronous (append + clear, the O(1) seam of
 the sawtooth). When no summarizer is supplied the flush still happens and the
 summary is simply not refreshed — staleness is bounded, never a crash.
 
+Each refresh re-reads the current prior summary and computes its rolling
+digest at *run* time, serialized by ``_summary_lock``: even when a second
+flush lands before an earlier refresh finishes, the later refresh rolls from
+the latest summary on disk, so the chain never silently drops a window, the
+writes are serialized, and summary latency never gates flush.
+
 Nothing here stores or logs API keys or talks to the network: the summarizer
 callable encapsulates any Nano client entirely outside this module.
 
@@ -39,6 +45,7 @@ import os
 import sqlite3
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Callable
 
@@ -144,6 +151,8 @@ class EpisodeStore:
         SQLite file. Injected so tests never touch ``~/.thera``.
     context_window:
         Model context size in tokens; the flush trigger is 50% of this.
+        A non-positive value is a programming error and raises ``ValueError``
+        rather than silently disabling persistence.
     token_count:
         ``Callable[[list[Episode]], int]`` over the whole Live Window, so a
         counter can charge for actions and results, not transcripts alone.
@@ -167,6 +176,13 @@ class EpisodeStore:
         schedule_async: Callable[[Callable[[], None]], None] | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
+        if not isinstance(context_window, int) or context_window <= 0:
+            # A non-positive window would silently disable persistence with
+            # an unbounded in-memory window. A constructor misuse is a
+            # programming error: fail loud instead of degrading silently.
+            raise ValueError(
+                f"context_window must be a positive int, got {context_window!r}"
+            )
         self.path = path
         self.summary_path = path.with_name(path.stem + ".compact_summary.txt")
         self.context_window = context_window
@@ -175,6 +191,9 @@ class EpisodeStore:
         self._schedule_async = schedule_async or self._default_schedule_async
         self._clock = clock
         self._lock = threading.Lock()
+        # Serializes Compact Summary refreshes so each roll computes its
+        # digest from the prior summary *after* acquiring the lock.
+        self._summary_lock = threading.Lock()
         self._window: list[Episode] = []
         self._conn: sqlite3.Connection | None = None
         self._fts: bool | None = None
@@ -195,7 +214,7 @@ class EpisodeStore:
         """
         with self._lock:
             self._window.append(episode)
-            if self.context_window > 0 and self._token_count(self._window) > 0.5 * self.context_window:
+            if self._token_count(self._window) > 0.5 * self.context_window:
                 self._flush_locked()
 
     def live_window(self) -> list[Episode]:
@@ -240,9 +259,11 @@ class EpisodeStore:
     def _schedule_summary(self, *, window: list[Episode]) -> None:
         if self._summarizer is None or not window:
             return
-        prior = self.compact_summary()
-        digest = self._summary_digest(prior, window)
-        self._schedule_async(self._summary_refresh(digest))
+        # No digest is computed here on purpose: at flush time the prior
+        # summary could still be the one an earlier refresh is about to
+        # replace, which would silently drop windows from the chain. The
+        # hook re-rolls from disk at run time instead.
+        self._schedule_async(self._summary_refresh(window))
 
     def _summary_digest(self, prior: str | None, window: list[Episode]) -> str:
         """What Nano is asked to roll: the old summary plus the new turns."""
@@ -252,23 +273,40 @@ class EpisodeStore:
         parts.extend(ep.transcript for ep in window)
         return "\n".join(parts)
 
-    def _summary_refresh(self, digest: str) -> Callable[[], None]:
+    def _summary_refresh(self, window: list[Episode]) -> Callable[[], None]:
+        """Build the background hook for one flush's window.
+
+        The hook re-reads the prior summary and computes the rolling digest
+        when it *runs*, serialized by ``_summary_lock`` — so a second flush
+        landing before an earlier refresh finishes can never make this hook
+        roll from a stale prior.
+        """
+
         def refresh() -> None:
-            try:
-                text = self._summarizer(digest)
-                if isinstance(text, str) and text.strip():
-                    self._write_summary(text)
-            except Exception:
-                # A background summary may not crash the process. The old
-                # summary stays; staleness is bounded to one window.
-                pass
+            with self._summary_lock:
+                try:
+                    digest = self._summary_digest(self.compact_summary(), window)
+                    text = self._summarizer(digest)
+                    if isinstance(text, str) and text.strip():
+                        self._write_summary(text)
+                except Exception:
+                    # A background summary may not crash the process. The
+                    # old summary stays; the next refresh rolls from it.
+                    pass
 
         return refresh
 
     def _write_summary(self, text: str) -> None:
-        tmp = self.summary_path.with_name(self.summary_path.name + ".tmp")
-        tmp.write_text(text.strip(), encoding="utf-8")
-        os.replace(tmp, self.summary_path)
+        tmp = self.summary_path.with_name(
+            f"{self.summary_path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+        )
+        try:
+            tmp.write_text(text.strip(), encoding="utf-8")
+            os.replace(tmp, self.summary_path)
+        except OSError:
+            # Best effort: a failed write leaves no ``.tmp`` litter behind.
+            tmp.unlink(missing_ok=True)
+            raise
 
     @staticmethod
     def _default_schedule_async(run: Callable[[], None]) -> None:
