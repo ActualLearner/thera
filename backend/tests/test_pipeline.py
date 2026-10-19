@@ -339,7 +339,7 @@ def test_pipeline_wires_real_linux_controller_with_injected_runner():
 
     calls: list[list[str]] = []
 
-    def runner(argv, timeout):
+    def runner(argv, timeout, env=None):
         calls.append(argv)
         return Completed()
 

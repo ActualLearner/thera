@@ -1,6 +1,6 @@
 # 07: OSController + Executor expansion
 
-**Status:** implemented + review-fixed — branch `feat/ticket-07-oscontroller`; verified headlessly against injected runner/resolver seams (no X display): pytest 411 / node 29 green, contracts untouched. `bash` policy probed through the real runner with allow-listed commands only; live `xdotool`/`wmctrl` runs pending a desktop session. PR next.
+**Status:** implemented + two review rounds folded — branch `feat/ticket-07-oscontroller`; verified headlessly against injected runner/resolver seams (no X display): pytest 432 / node 29 green, contracts untouched. `bash` policy probed through the real runner with allow-listed commands only; live `xdotool`/`wmctrl` runs pending a desktop session. PR next.
 **Blocked by:** 00
 
 **What to build:**
@@ -23,7 +23,11 @@
   The accepted grammar is exactly "bare allow-listed command word, then plain
   args": leading `NAME=value` assignments and path-qualified heads (`/bin/echo`,
   `./echo`, `sub/echo`) are denied, and control characters (including NUL) are
-  refused at the policy layer.
+  refused at the policy layer. Allow-list entries are validated at construction
+  (bare names only; interpreter/forwarder heads such as `sh`, `env`, `awk` are
+  constructor misuse). The `bash` tool runs with a bash-only sanitized `PATH`
+  (`/usr/bin:/bin:/usr/local/bin`) so ambient PATH plants cannot resolve, and
+  it executes exactly the stripped text it validated (audit identity).
 - `execution/executor.py` — `on_escalation` hook, layered through `hooks()`,
   fired once with `(index, step, result)` on the step that stops the sequence.
   Milestone 1 records (`ExecutionReport`) and reports; no repair logic.

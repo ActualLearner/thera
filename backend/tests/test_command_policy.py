@@ -199,6 +199,55 @@ def test_non_string_allowlist_entries_are_constructor_misuse():
         CommandPolicy(allowed={"echo", 7})  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "/bin/echo",  # path-qualified: can never match a bare head
+        "sub/echo",   # relative path: same
+        "ec\\ho",     # backslash: same
+        "X=1",        # assignment: same
+    ],
+)
+def test_dead_or_non_bare_allowlist_entries_are_constructor_misuse(entry):
+    """Entries that can never match are silently dead config; fail loud."""
+    with pytest.raises(ValueError, match="bare"):
+        CommandPolicy(allowed={entry})
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "sh",
+        "bash",
+        "env",
+        "xargs",
+        "python",
+        "perl",
+        "awk",
+        "sed",
+        "find",
+        "xauth",
+    ],
+)
+def test_interpreter_allowlist_entries_are_constructor_misuse(entry):
+    """A head that takes further code text re-opens free-form execution."""
+    with pytest.raises(ValueError, match="interpreter|forwarder"):
+        CommandPolicy(allowed={entry})
+
+
+def test_default_allowlist_constructs():
+    """The shipped defaults must themselves satisfy the entry rules."""
+    policy = CommandPolicy()
+
+    assert policy.allowed == DEFAULT_BASH_ALLOWLIST
+
+
+def test_benign_custom_allowlist_constructs():
+    policy = CommandPolicy(allowed={"echo"})
+
+    assert policy.check("echo hi") is None
+
+
 def test_policy_allowed_property_is_a_frozenset():
     policy = CommandPolicy(allowed=["echo", "date"])
 

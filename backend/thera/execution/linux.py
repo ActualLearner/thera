@@ -22,6 +22,14 @@ The resolver and the subprocess runner are injected, so tests never touch a
 real desktop or spawn a process. The resolver is typed against the frozen
 `GroundingResolver` Protocol; no concrete grounding module is imported here.
 
+The `bash` tool runs with a bash-only environment whose `PATH` is fixed to
+`/usr/bin:/bin:/usr/local/bin`: the allow-list is interpreted against those
+standard directories, so a planted binary earlier on the ambient `PATH` cannot
+resolve. Other tools inherit the ambient environment unchanged (they do not
+execute planner-chosen command text). The `bash` tool also validates the
+stripped command text and executes that exact same text, so the audited string
+is the executed string.
+
 Every tool is best-effort: a missing binary, timeout, OS error or bad argument
 (including an embedded NUL/control byte that exec cannot take) becomes a failed
 `StepResult` — never an exception escaping into an app path. Nothing fabricates
@@ -37,6 +45,7 @@ Exit-code conventions:
 
 from __future__ import annotations
 
+import os
 import subprocess
 from typing import Any, Callable, Protocol
 
@@ -52,23 +61,34 @@ EXIT_NOT_FOUND = 127
 EXIT_TIMEOUT = 124
 
 
+#: Fixed PATH used by the `bash` tool only. The allow-list is interpreted
+#: against these standard system directories so an ambient PATH entry cannot
+#: resolve a planted binary. Other tools inherit the ambient environment.
+SAFE_BASH_PATH = "/usr/bin:/bin:/usr/local/bin"
+
+
 class _Completed(Protocol):
     returncode: int
     stdout: str
     stderr: str
 
 
-#: `subprocess.run(argv, timeout=...)`-shaped callable. Injectable for tests.
-Runner = Callable[[list[str], float], _Completed]
+#: `subprocess.run(argv, timeout=..., env=...)`-shaped callable. Injectable for
+#: tests. `env=None` inherits the ambient environment; the bash tool passes a
+#: sanitized PATH and leaves every other tool's environment untouched.
+Runner = Callable[[list[str], float, dict[str, str] | None], _Completed]
 
 
-def _subprocess_runner(argv: list[str], timeout: float) -> _Completed:
+def _subprocess_runner(
+    argv: list[str], timeout: float, env: dict[str, str] | None = None
+) -> _Completed:
     return subprocess.run(
         argv,
         capture_output=True,
         text=True,
         timeout=timeout,
         check=False,
+        env=env,
     )
 
 
@@ -152,10 +172,19 @@ class LinuxController:
 
     # -- process plumbing --------------------------------------------------
 
-    def _invoke(self, step: Step, argv: list[str]) -> StepResult:
-        """Run `argv`, mapping every transport failure to a failed StepResult."""
+    def _invoke(
+        self,
+        step: Step,
+        argv: list[str],
+        env: dict[str, str] | None = None,
+    ) -> StepResult:
+        """Run `argv`, mapping every transport failure to a failed StepResult.
+
+        `env=None` inherits the ambient environment. Only the `bash` tool passes
+        a sanitized environment; every other tool keeps the inherited one.
+        """
         try:
-            completed = self._runner(argv, self.timeout)
+            completed = self._runner(argv, self.timeout, env)
         except FileNotFoundError:
             return StepResult(
                 step=step,
@@ -315,7 +344,12 @@ class LinuxController:
         if not isinstance(command, str) or not command.strip():
             return _bad_args(step, "bash requires a non-empty 'command' argument")
 
-        denial = self._command_policy.check(command)
+        # Audit identity: strip once, validate exactly this text, and execute
+        # exactly this text. The policy's internal strip is then a no-op, so
+        # the string that was judged is the string bash receives.
+        text = command.strip()
+
+        denial = self._command_policy.check(text)
         if denial is not None:
             return StepResult(
                 step=step,
@@ -324,7 +358,21 @@ class LinuxController:
                 reason="denied_by_policy",
             )
 
-        return self._invoke(step, [self._bash_binary, "-c", command])
+        return self._invoke(
+            step, [self._bash_binary, "-c", text], env=self._bash_env()
+        )
+
+    def _bash_env(self) -> dict[str, str]:
+        """Environment for the `bash` tool only: sanitized PATH, rest ambient.
+
+        The allow-list's non-builtin heads resolve against standard system
+        directories, so a planted binary on the inherited PATH cannot run.
+        Only this tool gets the sanitized env; xdg-open/xdotool/wmctrl keep the
+        ambient environment unchanged.
+        """
+        env = dict(os.environ)
+        env["PATH"] = SAFE_BASH_PATH
+        return env
 
     # -- gui_click ---------------------------------------------------------
 

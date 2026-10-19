@@ -30,7 +30,14 @@ Why so strict about the head:
 
 Because assignments and paths are denied, a shell/interpreter in a custom
 allow-list would re-introduce free-form execution; do not add `sh`, `bash`,
-`env`, `xargs`, `python`, etc.
+`env`, `xargs`, `python`, etc. Entries are validated at construction: a name
+containing `/`, `\\` or `=` could never match a bare head (dead config) and an
+interpreter/forwarder head takes code text as an argument, so both are
+constructor misuse (`ValueError`) rather than silently accepted.
+
+Bare names are resolved by bash against the controller's sanitized `PATH`
+(`/usr/bin:/bin:/usr/local/bin`), so an ambient PATH entry cannot supply a
+planted binary for an allow-listed non-builtin head.
 
 A denied command is *reported* as a failed `StepResult`, never repaired and
 never silently dropped.
@@ -64,6 +71,45 @@ _SHELL_METACHARACTERS = frozenset(";|&><`$(){}\\\n\r*?[]~#")
 #: Characters that make a command word something other than a bare name.
 _NON_BARE_HEAD_CHARACTERS = frozenset("/\\=")
 
+#: Heads that accept further code/command text as an argument (shells,
+#: interpreters, executors, file-sourcers and command forwarders). Allowing one
+#: in a custom list would let the caller pass code above the policy's paygrade,
+#: so they are constructor misuse. The list is deliberately broader than the
+#: default allow-list and cannot be exhaustive; when in doubt, reject a head
+#: that runs or forwards another command.
+_INTERPRETER_HEADS: frozenset[str] = frozenset(
+    {
+        ".",
+        "awk",
+        "bash",
+        "builtin",
+        "command",
+        "dash",
+        "env",
+        "eval",
+        "exec",
+        "expect",
+        "find",
+        "fish",
+        "gawk",
+        "ksh",
+        "mawk",
+        "node",
+        "perl",
+        "python",
+        "python3",
+        "ruby",
+        "script",
+        "sed",
+        "sh",
+        "source",
+        "trap",
+        "xargs",
+        "xauth",
+        "zsh",
+    }
+)
+
 
 def _first_non_printable(text: str) -> str | None:
     """Return the first character that is not printable, or `None`.
@@ -85,7 +131,11 @@ class CommandPolicy:
     Args:
         allowed: bare command names that may run. `None` selects
             `DEFAULT_BASH_ALLOWLIST`. Entries are normalised to a frozenset and
-            must be non-empty, already-trimmed strings.
+            must be non-empty, already-trimmed strings, contain no `/`, `\\` or
+            `=` (a path/assignment can never match a bare head), and must not
+            be an interpreter/forwarder head (`sh`, `bash`, `env`, `xargs`,
+            `python`, `perl`, `awk`, `sed`, `find`, `xauth`, ...) that takes
+            further code text as an argument.
 
     Raises:
         ValueError: only on constructor misuse (a bad allow-list entry).
@@ -98,6 +148,18 @@ class CommandPolicy:
                 raise ValueError(
                     "bash allow-list entries must be non-empty, trimmed strings; "
                     f"got {name!r}"
+                )
+            if _NON_BARE_HEAD_CHARACTERS.intersection(name):
+                raise ValueError(
+                    f"bash allow-list entry {name!r} is not a bare command name; "
+                    "entries must not contain '/', '\\' or '=' "
+                    "(they could never match the bare command-word rule)"
+                )
+            if name in _INTERPRETER_HEADS:
+                raise ValueError(
+                    f"bash allow-list entry {name!r} is an interpreter/forwarder; "
+                    "such a head takes code text as an argument and would "
+                    "re-open free-form execution"
                 )
         self._allowed = names
 

@@ -35,9 +35,13 @@ class FakeRunner:
     def __init__(self, result: Completed | Exception) -> None:
         self.result = result
         self.calls: list[tuple[list[str], float]] = []
+        self.envs: list[dict[str, str] | None] = []
 
-    def __call__(self, argv: list[str], timeout: float) -> Completed:
+    def __call__(
+        self, argv: list[str], timeout: float, env: dict[str, str] | None = None
+    ) -> Completed:
         self.calls.append((argv, timeout))
+        self.envs.append(env)
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
@@ -517,6 +521,74 @@ def test_bash_missing_binary_is_reported_as_tool_missing():
 
 
 # --------------------------------------------------------------------------
+# bash environment: sanitized PATH, bash-only
+# --------------------------------------------------------------------------
+
+
+def test_only_bash_gets_the_sanitized_environment():
+    runner = FakeRunner(Completed(returncode=0))
+    controller = LinuxController(runner=runner)
+
+    controller.execute(Step("bash", {"command": "echo hi"}))
+    controller.execute(Step("xdg-open", {"target": "https://example.com"}))
+
+    bash_env, xdg_env = runner.envs
+    assert bash_env is not None
+    assert bash_env["PATH"] == "/usr/bin:/bin:/usr/local/bin"
+    assert xdg_env is None
+
+
+def test_bash_ignores_a_planted_binary_on_the_ambient_path(tmp_path, monkeypatch):
+    """Ambient PATH is not trusted for the allow-list's non-builtin heads.
+
+    A planted `ls` must not resolve; the bash-only environment points PATH at
+    the standard system directories. Builtin-only entries are unaffected.
+    """
+    plant_dir = tmp_path / "plant"
+    plant_dir.mkdir()
+    plant = plant_dir / "ls"
+    plant.write_text("#!/bin/sh\necho PATH-HIJACK\n")
+    plant.chmod(0o755)
+    monkeypatch.setenv("PATH", str(plant_dir))
+
+    controller = LinuxController()  # real subprocess runner
+
+    result = controller.execute(Step("bash", {"command": "ls"}))
+
+    assert "PATH-HIJACK" not in result.stdout
+    assert "PATH-HIJACK" not in result.stderr
+
+    builtin = controller.execute(Step("bash", {"command": "echo still-here"}))
+    assert builtin.exit_code == 0
+    assert builtin.stdout == "still-here\n"
+
+
+# --------------------------------------------------------------------------
+# bash audit identity: the checked text is exactly the executed text
+# --------------------------------------------------------------------------
+
+
+def test_bash_executes_exactly_the_stripped_text_it_validated():
+    runner = FakeRunner(Completed(returncode=0))
+    controller = LinuxController(runner=runner)
+
+    result = controller.execute(Step("bash", {"command": "   echo ok   "}))
+
+    assert runner.calls[0][0] == ["bash", "-c", "echo ok"]
+    assert result.ok
+
+
+def test_bash_strips_before_denying_a_control_character():
+    runner = FakeRunner(Completed(returncode=0))
+    controller = LinuxController(runner=runner)
+
+    result = controller.execute(Step("bash", {"command": "  echo hi\x00  "}))
+
+    assert result.reason == "denied_by_policy"
+    assert runner.calls == []
+
+
+# --------------------------------------------------------------------------
 # Embedded NUL / control bytes: deny at the policy layer, and never let a
 # driver-level `ValueError` escape `_invoke` into the app path.
 #
@@ -725,7 +797,9 @@ def test_first_dispatch_is_recorded_before_the_gui_click_reaches_the_os():
     fails."""
     order: list[str] = []
 
-    def runner(argv: list[str], timeout: float) -> Completed:
+    def runner(
+        argv: list[str], timeout: float, env: dict[str, str] | None = None
+    ) -> Completed:
         order.append("os")
         return Completed(returncode=0)
 
