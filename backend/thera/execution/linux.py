@@ -1,24 +1,58 @@
-"""LinuxController: OSController implementation for the xdg-open tool.
+"""LinuxController: the OSController implementation for Linux.
 
-Hackathon scope is deliberately narrow — ticket 1 needs exactly one primitive
-to prove the vertical slice. Other ActionSequence tools (`xdotool`, `wmctrl`,
-`bash`, `gui_click`) are recognised and reported as unimplemented rather than
-silently mishandled, so a planner that emits them produces a clear failed
-StepResult instead of odd OS behaviour.
+Tools (the wire shape is the contract shared with the Tier-1 planner):
+
+  * `xdg-open`  — `{"target": "<url-or-path>"}`. Opens with the desktop handler.
+  * `xdotool`   — `{"action": ..., ...}`. A fixed, deny-by-default action set:
+        - `{"action": "key", "key": "ctrl+s"}`
+        - `{"action": "type", "text": "hello"}`
+        - `{"action": "mousemove", "x": 100, "y": 200}`
+        - `{"action": "click", "button": 1}`
+        - `{"action": "windowactivate", "window": "<x11-window-id>"}`
+  * `wmctrl`    — `{"action": ..., "window": "<id-or-title>"}`. A fixed,
+    deny-by-default action set: `activate`, `close`, `minimize`, `maximize`,
+    `move` (needs `x`, `y`), `resize` (needs `width`, `height`).
+  * `bash`      — `{"command": "echo hi"}`. Bounded by `CommandPolicy`
+    (deny-by-default allow-list; no chaining/substitution/redirection).
+  * `gui_click` — `{"target": "Save button", "window_hint": "Chrome"?}`.
+    Asks the injected `GroundingResolver` for a screen point, then
+    `xdotool mousemove <x> <y> click 1`. A miss is `reason="no_grounding"`.
+
+The resolver and the subprocess runner are injected, so tests never touch a
+real desktop or spawn a process. The resolver is typed against the frozen
+`GroundingResolver` Protocol; no concrete grounding module is imported here.
+
+The `bash` tool runs with a bash-only environment whose `PATH` is fixed to
+`/usr/bin:/bin:/usr/local/bin`: the allow-list is interpreted against those
+standard directories, so a planted binary earlier on the ambient `PATH` cannot
+resolve. `BASH_ENV`, `ENV`, `CDPATH`, `LD_PRELOAD` and `LD_AUDIT` are dropped
+because they let the ambient environment execute code outside the policy.
+Other tools inherit the ambient environment unchanged (they do not execute
+planner-chosen command text). The `bash` tool also validates the stripped
+command text and executes that exact same text, so the audited string is the
+executed string.
+
+Every tool is best-effort: a missing binary, timeout, OS error or bad argument
+(including an embedded NUL/control byte that exec cannot take) becomes a failed
+`StepResult` — never an exception escaping into an app path. Nothing fabricates
+success: a tool that is not present reports exit 127 with a `tool_missing`
+reason, and corrupt grounding data claims nothing.
 
 Exit-code conventions:
   * 0   success
   * 127 command not found (missing binary) — preserved as exit_code, never raised
   * 124 conventional timeout code (matches `timeout(1)`)
-  * 1   driver-level error (missing args, unsupported tool)
+  * 1   driver-level error (missing args, unsupported tool, policy denial)
 """
 
 from __future__ import annotations
 
+import os
 import subprocess
-from typing import Callable, Protocol
+from typing import Any, Callable, Protocol
 
-from thera.contracts import Step, StepResult
+from thera.contracts import GroundingResolver, Step, StepResult
+from thera.execution.policy import CommandPolicy
 
 #: Default wall-clock budget for a single primitive.
 DEFAULT_TIMEOUT_S = 10.0
@@ -29,23 +63,57 @@ EXIT_NOT_FOUND = 127
 EXIT_TIMEOUT = 124
 
 
+#: Fixed PATH used by the `bash` tool only. The allow-list is interpreted
+#: against these standard system directories so an ambient PATH entry cannot
+#: resolve a planted binary. Other tools inherit the ambient environment.
+SAFE_BASH_PATH = "/usr/bin:/bin:/usr/local/bin"
+
+
 class _Completed(Protocol):
     returncode: int
     stdout: str
     stderr: str
 
 
-#: `subprocess.run(argv, timeout=...)`-shaped callable. Injectable for tests.
-Runner = Callable[[list[str], float], _Completed]
+#: `subprocess.run(argv, timeout=..., env=...)`-shaped callable. Injectable for
+#: tests. `env=None` inherits the ambient environment; the bash tool passes a
+#: sanitized PATH and leaves every other tool's environment untouched.
+Runner = Callable[[list[str], float, dict[str, str] | None], _Completed]
 
 
-def _subprocess_runner(argv: list[str], timeout: float) -> _Completed:
+def _subprocess_runner(
+    argv: list[str], timeout: float, env: dict[str, str] | None = None
+) -> _Completed:
     return subprocess.run(
         argv,
         capture_output=True,
         text=True,
         timeout=timeout,
         check=False,
+        env=env,
+    )
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_option_like(value: str) -> bool:
+    """Whether `value` would be parsed as a flag rather than data.
+
+    xdotool/wmctrl use getopt-style parsing, so a key/text/window beginning with
+    `-` would change the command's meaning instead of being acted on. Rejecting
+    it is the conservative choice; the caller gets an honest `bad_args` result.
+    """
+    return value.startswith("-")
+
+
+def _bad_args(step: Step, message: str) -> StepResult:
+    return StepResult(
+        step=step,
+        exit_code=EXIT_DRIVER_ERROR,
+        stderr=message,
+        reason="bad_args",
     )
 
 
@@ -57,14 +125,46 @@ class LinuxController:
         runner: Runner | None = None,
         timeout: float = DEFAULT_TIMEOUT_S,
         xdg_open_binary: str = "xdg-open",
+        xdotool_binary: str = "xdotool",
+        wmctrl_binary: str = "wmctrl",
+        bash_binary: str = "bash",
+        resolver: GroundingResolver | None = None,
+        command_policy: CommandPolicy | None = None,
     ) -> None:
+        if resolver is not None and not callable(getattr(resolver, "resolve", None)):
+            raise ValueError(
+                "resolver must provide a callable "
+                "resolve(target, window_hint=...) method"
+            )
+        if command_policy is not None and not callable(
+            getattr(command_policy, "check", None)
+        ):
+            raise ValueError(
+                "command_policy must provide a callable check(command) method"
+            )
+
         self._runner: Runner = runner or _subprocess_runner
         self.timeout = timeout
         self._xdg_open_binary = xdg_open_binary
+        self._xdotool_binary = xdotool_binary
+        self._wmctrl_binary = wmctrl_binary
+        self._bash_binary = bash_binary
+        self._resolver = resolver
+        self._command_policy = (
+            command_policy if command_policy is not None else CommandPolicy()
+        )
 
     def execute(self, step: Step) -> StepResult:
         if step.tool == "xdg-open":
             return self._xdg_open(step)
+        if step.tool == "xdotool":
+            return self._xdotool(step)
+        if step.tool == "wmctrl":
+            return self._wmctrl(step)
+        if step.tool == "bash":
+            return self._bash(step)
+        if step.tool == "gui_click":
+            return self._gui_click(step)
         return StepResult(
             step=step,
             exit_code=EXIT_DRIVER_ERROR,
@@ -72,32 +172,34 @@ class LinuxController:
             reason="unsupported_tool",
         )
 
-    # -- xdg-open ----------------------------------------------------------
+    # -- process plumbing --------------------------------------------------
 
-    def _xdg_open(self, step: Step) -> StepResult:
-        target = step.args.get("target")
-        if not target:
-            return StepResult(
-                step=step,
-                exit_code=EXIT_DRIVER_ERROR,
-                stderr="xdg-open requires a 'target' argument",
-                reason="bad_args",
-            )
+    def _invoke(
+        self,
+        step: Step,
+        argv: list[str],
+        env: dict[str, str] | None = None,
+    ) -> StepResult:
+        """Run `argv`, mapping every transport failure to a failed StepResult.
 
-        argv = [self._xdg_open_binary, str(target)]
+        `env=None` inherits the ambient environment. Only the `bash` tool passes
+        a sanitized environment; every other tool keeps the inherited one.
+        """
         try:
-            completed = self._runner(argv, self.timeout)
+            completed = self._runner(argv, self.timeout, env)
         except FileNotFoundError:
             return StepResult(
                 step=step,
                 exit_code=EXIT_NOT_FOUND,
-                stderr=f"{self._xdg_open_binary}: command not found",
+                stderr=f"{argv[0]}: command not found",
+                reason="tool_missing",
             )
         except subprocess.TimeoutExpired:
             return StepResult(
                 step=step,
                 exit_code=EXIT_TIMEOUT,
-                stderr=f"timeout: {self._xdg_open_binary} exceeded {self.timeout}s",
+                stderr=f"timeout: {argv[0]} exceeded {self.timeout}s",
+                reason="timeout",
             )
         except OSError as exc:
             # FileNotFoundError is handled above; any other OS-level failure
@@ -106,8 +208,21 @@ class LinuxController:
             return StepResult(
                 step=step,
                 exit_code=EXIT_DRIVER_ERROR,
-                stderr=f"{self._xdg_open_binary}: {exc}",
+                stderr=f"{argv[0]}: {exc}",
                 reason="os_error",
+            )
+        except ValueError as exc:
+            # POSIX exec(2) takes NUL-terminated strings, so an argv entry with
+            # an embedded NUL is unrepresentable; CPython's subprocess raises
+            # ValueError before starting a process. The bash policy denies
+            # control characters earlier, but every tool goes through here, so
+            # this is the belt-and-braces guard that keeps the exception out of
+            # the app path (Executor/Pipeline).
+            return StepResult(
+                step=step,
+                exit_code=EXIT_DRIVER_ERROR,
+                stderr=f"{argv[0]}: invalid subprocess arguments: {exc}",
+                reason="bad_args",
             )
 
         return StepResult(
@@ -115,4 +230,202 @@ class LinuxController:
             exit_code=completed.returncode,
             stdout=completed.stdout or "",
             stderr=completed.stderr or "",
+        )
+
+    # -- xdg-open ----------------------------------------------------------
+
+    def _xdg_open(self, step: Step) -> StepResult:
+        target = step.args.get("target")
+        if not target:
+            return _bad_args(step, "xdg-open requires a 'target' argument")
+
+        return self._invoke(step, [self._xdg_open_binary, str(target)])
+
+    # -- xdotool -----------------------------------------------------------
+
+    def _xdotool(self, step: Step) -> StepResult:
+        action = step.args.get("action")
+
+        if action == "key":
+            key = step.args.get("key")
+            if not isinstance(key, str) or not key.strip() or _is_option_like(key):
+                return _bad_args(
+                    step, "xdotool key requires a non-empty 'key' not starting with '-'"
+                )
+            argv = [self._xdotool_binary, "key", key]
+        elif action == "type":
+            text = step.args.get("text")
+            if not isinstance(text, str) or not text or _is_option_like(text):
+                return _bad_args(
+                    step, "xdotool type requires a non-empty 'text' not starting with '-'"
+                )
+            argv = [self._xdotool_binary, "type", text]
+        elif action == "mousemove":
+            x, y = step.args.get("x"), step.args.get("y")
+            if not _is_int(x) or not _is_int(y):
+                return _bad_args(step, "xdotool mousemove requires integer 'x' and 'y'")
+            argv = [self._xdotool_binary, "mousemove", str(x), str(y)]
+        elif action == "click":
+            button = step.args.get("button", 1)
+            if not _is_int(button) or not 1 <= button <= 9:
+                return _bad_args(step, "xdotool click requires an integer 'button' in 1..9")
+            argv = [self._xdotool_binary, "click", str(button)]
+        elif action == "windowactivate":
+            window = step.args.get("window")
+            if not isinstance(window, str) or not window.strip() or _is_option_like(window):
+                return _bad_args(
+                    step,
+                    "xdotool windowactivate requires a non-empty 'window' "
+                    "not starting with '-'",
+                )
+            argv = [self._xdotool_binary, "windowactivate", window]
+        else:
+            return _bad_args(
+                step,
+                "xdotool requires a supported 'action' "
+                "(key, type, mousemove, click, windowactivate); "
+                f"got {action!r}",
+            )
+
+        return self._invoke(step, argv)
+
+    # -- wmctrl ------------------------------------------------------------
+
+    def _wmctrl(self, step: Step) -> StepResult:
+        action = step.args.get("action")
+        window = step.args.get("window")
+        if (
+            not isinstance(window, str)
+            or not window.strip()
+            or _is_option_like(window)
+        ):
+            return _bad_args(
+                step, "wmctrl requires a non-empty 'window' argument not starting with '-'"
+            )
+
+        if action == "activate":
+            argv = [self._wmctrl_binary, "-a", window]
+        elif action == "close":
+            argv = [self._wmctrl_binary, "-c", window]
+        elif action == "minimize":
+            argv = [self._wmctrl_binary, "-r", window, "-b", "add,hidden"]
+        elif action == "maximize":
+            argv = [
+                self._wmctrl_binary,
+                "-r",
+                window,
+                "-b",
+                "add,maximized_vert,maximized_horz",
+            ]
+        elif action == "move":
+            x, y = step.args.get("x"), step.args.get("y")
+            if not _is_int(x) or not _is_int(y):
+                return _bad_args(step, "wmctrl move requires integer 'x' and 'y'")
+            argv = [self._wmctrl_binary, "-r", window, "-e", f"0,{x},{y},-1,-1"]
+        elif action == "resize":
+            width, height = step.args.get("width"), step.args.get("height")
+            if not _is_int(width) or not _is_int(height) or width <= 0 or height <= 0:
+                return _bad_args(
+                    step, "wmctrl resize requires positive integer 'width' and 'height'"
+                )
+            argv = [self._wmctrl_binary, "-r", window, "-e", f"0,-1,-1,{width},{height}"]
+        else:
+            return _bad_args(
+                step,
+                "wmctrl requires a supported 'action' "
+                "(activate, close, minimize, maximize, move, resize); "
+                f"got {action!r}",
+            )
+
+        return self._invoke(step, argv)
+
+    # -- bash --------------------------------------------------------------
+
+    def _bash(self, step: Step) -> StepResult:
+        command = step.args.get("command")
+        if not isinstance(command, str) or not command.strip():
+            return _bad_args(step, "bash requires a non-empty 'command' argument")
+
+        # Audit identity: strip once, validate exactly this text, and execute
+        # exactly this text. The policy's internal strip is then a no-op, so
+        # the string that was judged is the string bash receives.
+        text = command.strip()
+
+        denial = self._command_policy.check(text)
+        if denial is not None:
+            return StepResult(
+                step=step,
+                exit_code=EXIT_DRIVER_ERROR,
+                stderr=f"bash command denied by policy: {denial}",
+                reason="denied_by_policy",
+            )
+
+        return self._invoke(
+            step, [self._bash_binary, "-c", text], env=self._bash_env()
+        )
+
+    def _bash_env(self) -> dict[str, str]:
+        """Environment for the `bash` tool only: sanitized PATH, no
+        code-injection env vars, rest ambient.
+
+        The allow-list's non-builtin heads resolve against standard system
+        directories, so a planted binary on the inherited PATH cannot run.
+        Only this tool gets the sanitized env; xdg-open/xdotool/wmctrl keep the
+        ambient environment unchanged.
+        """
+        env = dict(os.environ)
+        env["PATH"] = SAFE_BASH_PATH
+        # These let ambient environment execute code outside the policy:
+        # BASH_ENV/ENV are sourced by non-interactive shells, CDPATH changes
+        # `cd` resolution, and LD_PRELOAD/LD_AUDIT load code into every child.
+        for name in ("BASH_ENV", "ENV", "CDPATH", "LD_PRELOAD", "LD_AUDIT"):
+            env.pop(name, None)
+        return env
+
+    # -- gui_click ---------------------------------------------------------
+
+    def _gui_click(self, step: Step) -> StepResult:
+        target = step.args.get("target")
+        if not isinstance(target, str) or not target.strip():
+            return _bad_args(step, "gui_click requires a non-empty 'target' argument")
+
+        window_hint = step.args.get("window_hint")
+        if window_hint is not None and not isinstance(window_hint, str):
+            return _bad_args(step, "gui_click 'window_hint' must be a string when given")
+
+        if self._resolver is None:
+            return StepResult(
+                step=step,
+                exit_code=EXIT_DRIVER_ERROR,
+                stderr=(
+                    "gui_click requires a GroundingResolver; none was injected "
+                    "into LinuxController"
+                ),
+                reason="no_resolver",
+            )
+
+        try:
+            grounded = self._resolver.resolve(target, window_hint)
+        except Exception as exc:  # noqa: BLE001 - controller must never raise
+            # The resolver's contract is "no exception escapes", but a custom or
+            # broken implementation must still be reported, not propagated.
+            return StepResult(
+                step=step,
+                exit_code=EXIT_DRIVER_ERROR,
+                stderr=f"grounding resolver failed: {exc}",
+                reason="grounding_error",
+            )
+
+        # Corrupt or partial grounding data claims nothing: an unfound target,
+        # a missing/non-integer point, or a non-GroundingResult object is a
+        # miss, not a click at a fabricated coordinate.
+        found = getattr(grounded, "found", False)
+        x = getattr(grounded, "x", None)
+        y = getattr(grounded, "y", None)
+        if not found or not _is_int(x) or not _is_int(y):
+            return StepResult(step=step, exit_code=0, reason="no_grounding")
+
+        return self._invoke(
+            step,
+            [self._xdotool_binary, "mousemove", str(x), str(y), "click", "1"],
         )

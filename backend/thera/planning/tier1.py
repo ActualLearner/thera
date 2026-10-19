@@ -61,7 +61,18 @@ Respond with JSON only, matching:
 """ + _ALLOWED_TOOLS_LINE + """
 Rules:
 - Use the fewest steps that achieve the goal.
-- xdg-open takes {"target": "<url-or-path>"} for opening URLs, files, and apps.
+- Wire shapes (args):
+  - xdg-open: {"target": "<url-or-path>"}
+  - xdotool: {"action": "key"|"type"|"mousemove"|"click"|"windowactivate", ...}
+    with {"key": "ctrl+s"} for key, {"text": "..."} for type,
+    {"x": <int>, "y": <int>} for mousemove, {"button": <int>} for click, and
+    {"window": "<x11-window-id>"} for windowactivate
+  - wmctrl: {"action": "activate"|"close"|"minimize"|"maximize"|"move"|"resize",
+    "window": "<id-or-title>", ...} with {"x", "y"} for move and
+    {"width", "height"} for resize
+  - bash: {"command": "<single command>"} — a small deny-by-default allow-list
+    applies; chaining, substitution and redirection are rejected
+  - gui_click: {"target": "<visible label>", "window_hint": "<title substring>"}
 - Never use a tool outside the allowed list. Never emit a screenshot step.
 - If the request is ambiguous, return your best single-step guess with a low
   confidence rather than an empty sequence."""

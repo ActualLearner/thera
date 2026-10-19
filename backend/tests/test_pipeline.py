@@ -339,7 +339,7 @@ def test_pipeline_wires_real_linux_controller_with_injected_runner():
 
     calls: list[list[str]] = []
 
-    def runner(argv, timeout):
+    def runner(argv, timeout, env=None):
         calls.append(argv)
         return Completed()
 
@@ -362,3 +362,28 @@ def test_pipeline_wires_real_linux_controller_with_injected_runner():
     ]
     assert result.succeeded is True
     assert events[-1].state is HudState.DONE
+
+
+def test_pipeline_reports_a_nul_bash_step_instead_of_raising():
+    """A NUL cannot reach exec(2); it must stop the pipeline, not escape it.
+
+    Regression for the review finding: before the policy/_invoke guards, a
+    `bash` step containing NUL raised ValueError through the Executor into
+    `Pipeline.handle_utterance`, which has no execution-phase try/except.
+    """
+    from thera.execution.linux import LinuxController
+
+    events: list[HudEvent] = []
+    sequence = ActionSequence(steps=[Step("bash", {"command": "echo hi\x00"})])
+    pipeline = Pipeline(
+        stt=FakeSTT("echo"),
+        planner=StubPlanner(sequence),
+        executor=Executor(LinuxController()),  # real runner; denied before spawn
+        emit=events.append,
+    )
+
+    result = pipeline.handle_utterance(b"pcm")
+
+    assert result.succeeded is False
+    assert result.results[0].reason == "denied_by_policy"
+    assert events[-1].state == HudState.STOPPED
