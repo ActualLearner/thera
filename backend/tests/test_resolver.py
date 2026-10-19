@@ -204,6 +204,11 @@ def test_total_miss_when_no_window_matches_the_hint():
 # --------------------------------------------------------------------------
 
 
+# --------------------------------------------------------------------------
+# Capability source: the resolver looks up App Capabilities itself (ADR-0006)
+# --------------------------------------------------------------------------
+
+
 def _profile(*, has_dom, has_a11y):
     return CapabilityProfile(
         app="chromium",
@@ -335,3 +340,201 @@ def test_canvas_profile_with_no_dom_or_a11y_falls_to_ewmh_only():
     assert result.found
     assert result.method is GroundingMethod.EWMH
     assert not transport.calls
+
+
+# --------------------------------------------------------------------------
+# Capability source lookup (ADR-0006 layer 2 -> resolver wiring). The source
+# is exactly ticket 4's CapabilityStore.get / CapabilityService.profile_for
+# seam: a callable taking the app name and returning a profile or None.
+# --------------------------------------------------------------------------
+
+
+def test_capability_source_supplies_profile_and_skips_ruled_out_rungs():
+    # A store hit for a DOM-less, a11y-capable app: the resolver consults the
+    # source itself (no explicit profile argument) and skips the DOM rung even
+    # though the page would have answered.
+    transport = _clean_miss_transport(
+        {
+            "Runtime.evaluate": _rect(1, 2, 3, 4),  # would hit if DOM were consulted
+            "Accessibility.getFullAXTree": _ax_tree(
+                [
+                    {
+                        "nodeId": "2",
+                        "role": {"value": "button"},
+                        "name": {"value": "Save"},
+                        "backendDOMNodeId": 42,
+                    }
+                ]
+            ),
+            "DOM.getBoxModel": json.dumps({"model": {"content": [0, 0, 100, 0, 100, 50, 0, 50]}}),
+        }
+    )
+    source = {"chromium": _profile(has_dom=False, has_a11y=True)}
+    resolver = Resolver(
+        cdp=_client(transport),
+        wmctrl=_wmctrl_client(),
+        capabilities=source.get,
+    )
+    result = resolver.resolve("Save", window_hint="Chromium", app="chromium")
+    assert result.found
+    assert result.method is GroundingMethod.AX_TREE
+    evaluated = [
+        json.dumps(params)
+        for method, params in transport.calls
+        if method == "Runtime.evaluate"
+    ]
+    assert not any("getBoundingClientRect" in e for e in evaluated), (
+        "DOM rung was consulted despite the capability source ruling it out"
+    )
+
+
+def test_capability_source_miss_runs_the_full_waterfall():
+    # A cache miss is the ADR's trigger for the waterfall: the source answers
+    # None and every rung runs.
+    transport = _clean_miss_transport(
+        {"Runtime.evaluate": _rect(10, 20, 4, 4)}
+    )
+    resolver = Resolver(
+        cdp=_client(transport),
+        wmctrl=_wmctrl_client(),
+        capabilities=lambda app: None,
+    )
+    result = resolver.resolve("Save", window_hint="Chromium", app="unknown-app")
+    assert result.found
+    assert result.method is GroundingMethod.DOM
+    calls = [m for m, _ in transport.calls]
+    assert "Runtime.evaluate" in calls  # DOM rung ran
+
+
+def test_capability_source_raising_degrades_to_waterfall():
+    # A dead/corrupt capability source claims nothing: the resolver must not
+    # propagate, and must ground anyway.
+    transport = _clean_miss_transport({"Runtime.evaluate": _rect(10, 20, 4, 4)})
+
+    def corrupt_store(app):
+        raise ValueError("capabilities.json is unreadable")
+
+    resolver = Resolver(
+        cdp=_client(transport),
+        wmctrl=_wmctrl_client(),
+        capabilities=corrupt_store,
+    )
+    result = resolver.resolve("Save", window_hint="Chromium", app="chromium")
+    assert result.found
+    assert result.method is GroundingMethod.DOM
+
+
+def test_explicit_profile_takes_precedence_and_source_is_not_consulted():
+    transport = _clean_miss_transport()
+    seen: list[str] = []
+
+    resolver = Resolver(
+        cdp=_client(transport),
+        wmctrl=_wmctrl_client(),
+        capabilities=lambda app: seen.append(app) or _profile(has_dom=True, has_a11y=True),
+    )
+    profile = _profile(has_dom=False, has_a11y=False)
+    resolver.resolve("minimize", window_hint="Chromium", profile=profile, app="chromium")
+    assert seen == []  # the explicit profile won; the source never ran
+    assert not transport.calls
+
+
+def test_no_app_and_no_source_behaves_as_before():
+    # The provider is optional; without app/source the plain waterfall is the
+    # order. Everything misses in CDP, so both CDP rungs really walk: the DOM
+    # expressions first, the AX tree after — and EWMH finally finds the frame
+    # button (result.method below).
+    transport = _clean_miss_transport()
+    resolver = Resolver(cdp=_client(transport), wmctrl=_wmctrl_client())
+    result = resolver.resolve("minimize", window_hint="Chromium")
+    assert result.found
+    assert result.method is GroundingMethod.EWMH
+    calls = [m for m, _ in transport.calls]
+    assert "Runtime.evaluate" in calls and "Accessibility.getFullAXTree" in calls
+    # Waterfall order, not fan-out: the AX tree is consulted only after the
+    # DOM rung has finished missing.
+    assert (
+        calls.index("Accessibility.getFullAXTree") > calls.index("Runtime.evaluate")
+    ), f"AX tree reached before DOM completed: {calls}"
+
+
+def test_first_hit_ends_the_walk_and_later_rungs_are_not_consulted():
+    # A waterfall, not a fan-out: as soon as one rung locates the target the
+    # resolve ends there. A DOM hit must not cost an AX-tree walk.
+    transport = _clean_miss_transport({"Runtime.evaluate": _rect(10, 20, 4, 4)})
+    resolver = Resolver(cdp=_client(transport), wmctrl=_wmctrl_client())
+    result = resolver.resolve("Save", window_hint="Chromium")
+    assert result.found
+    assert result.method is GroundingMethod.DOM
+    calls = [m for m, _ in transport.calls]
+    assert "Accessibility.getFullAXTree" not in calls, (
+        f"AX tree consulted after the DOM rung already found the target: {calls}"
+    )
+
+
+def test_ax_tree_hit_does_not_reach_ewmh():
+    # Same rule one rung down: a clean AX hit ends the walk, so the EWMH rung
+    # never talks to the window manager — pinned with a spy runner, not by
+    # absence of a call.
+    calls: list[list[str]] = []
+
+    def spying_runner(argv):
+        calls.append(argv)
+        return _wmctrl_runner(argv)
+
+    transport = _clean_miss_transport(
+        {
+            "Accessibility.getFullAXTree": _ax_tree(
+                [
+                    {
+                        "nodeId": "2",
+                        "role": {"value": "button"},
+                        "name": {"value": "close"},
+                        "backendDOMNodeId": 42,
+                    }
+                ]
+            ),
+            "DOM.getBoxModel": json.dumps({"model": {"content": [0, 0, 100, 0, 100, 50, 0, 50]}}),
+        }
+    )
+    resolver = Resolver(
+        cdp=_client(transport),
+        wmctrl=WmctrlClient(runner=spying_runner),
+    )
+    result = resolver.resolve("close", window_hint="Chromium")
+    assert result.found
+    assert result.method is GroundingMethod.AX_TREE
+    assert "Accessibility.getFullAXTree" in [m for m, _ in transport.calls]
+    assert calls == [], "the EWMH rung ran after the AX tree had already found the target"
+
+
+def test_non_callable_capability_source_is_a_constructor_error():
+    import pytest
+
+    with pytest.raises(ValueError):
+        Resolver(capabilities=_profile(has_dom=True, has_a11y=True))  # not callable
+
+
+def test_resolution_is_live_every_call_and_never_cached():
+    # The ADR's rule as a contract: resolve on demand, every action. The same
+    # resolver, same arguments, must reach the transport twice and return
+    # whatever the live page is saying *now* — not the first answer.
+    class LiveTransport(FakeCdpTransport):
+        def call(self, method, params):
+            if method == "Runtime.evaluate":
+                return next(_responses)
+            return super().call(method, params)
+
+    _responses = iter(
+        [
+            _rect(10, 20, 4, 4),
+            _rect(99, 99, 4, 4),
+            _no_dom_element(),
+        ]
+    )
+    transport = LiveTransport({})
+    resolver = Resolver(cdp=_client(transport), wmctrl=_wmctrl_client())
+    first = resolver.resolve("Save", window_hint="Chromium")
+    second = resolver.resolve("Save", window_hint="Chromium")
+    assert (first.x, first.y) == (12, 22)
+    assert (second.x, second.y) == (101, 101), "second resolve was served from the first"

@@ -332,10 +332,10 @@ class CdpClient:
         Tries, in order: a shadow-piercing text/name walk, a plain
         `querySelector` by id/CSS-ish text, then a shadow-piercing CSS walk.
 
-        `window_hint` is the title substring of the intended window. A real
-        transport uses it to pick the page target before querying (see
-        `connector`); it is threaded into each call so a transport can act on
-        it, and recorded here for diagnostics.
+        `window_hint` is the title substring of the intended window. It is
+        threaded into each call under a private key so a transport *may* scope
+        to it; the current real transport does not read it (see `connector`
+        history — page selection today happens in `discover_page_websocket_url`).
         """
         point = self._evaluate_point(_FIND_BY_TEXT_EXPRESSION % json.dumps(target), window_hint)
         if point is not None:
@@ -388,10 +388,14 @@ class CdpClient:
 
     @staticmethod
     def _scoped(params: dict[str, Any], window_hint: str | None) -> dict[str, Any]:
-        """Attach the window hint to a CDP call so a transport can scope to it.
+        """Attach the window hint to a CDP call so a transport *may* scope to it.
 
-        Recorded under a private key the protocol ignores; the real transport
-        reads it to pick the page target.
+        Recorded under a private key the protocol ignores. This is an offered
+        hook, not a implemented feature: the current `WebSocketTransport`
+        connects to one page chosen in advance (`discover_page_websocket_url`)
+        and does not read the hint. A transport that owns several connections
+        can act on the hint to pick the right page; with the default transport
+        the hint is inert beyond being observable in tests.
         """
         if window_hint is None:
             return params

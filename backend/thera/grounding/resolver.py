@@ -19,6 +19,8 @@ must not have to catch transport errors.
 
 from __future__ import annotations
 
+from typing import Callable
+
 from thera.contracts import CapabilityProfile, GroundingMethod, GroundingResult
 from thera.grounding.cdp import CdpClient, CdpError
 from thera.grounding.ewmh import (
@@ -32,6 +34,12 @@ from thera.grounding.ewmh import (
 #: Rungs in waterfall order, as `GroundingMethod` values.
 _LADDER = (GroundingMethod.DOM, GroundingMethod.AX_TREE, GroundingMethod.EWMH)
 
+#: The App-Capabilities read seam (ADR-0006 layer 2): a callable taking the app
+#: name and returning that app's `CapabilityProfile`, or `None` when the
+#: profile is unknown and the full waterfall must run. Ticket 4's
+#: `CapabilityStore.get` and `CapabilityService.profile_for` both fit exactly.
+CapabilitySource = Callable[..., "CapabilityProfile | None"]
+
 
 class Resolver:
     """Capability-first grounding over DOM -> AX tree -> EWMH.
@@ -39,11 +47,38 @@ class Resolver:
     Args:
         cdp: CDP client for the DOM and AX rungs. `None` disables both.
         wmctrl: EWMH client for the frame rung. `None` disables it.
+        capabilities: optional App-Capabilities source (ADR-0006 layer 2) —
+            typically ticket 4's `CapabilityStore.get` or
+            `CapabilityService.profile_for`. Consulted when a caller says
+            *which app* it is acting on (`resolve(app=...)`); a profile the
+            source returns limits the rungs to the ones it leaves open, a
+            `None` answer means "unknown, walk the full waterfall", and a
+            source that raises is degraded to `None` — dead/corrupt capability
+            data claims nothing. An explicit `profile` argument to `resolve`
+            always wins and skips the source.
+
+    Caching is deliberate and two-layered. The resolver itself caches
+    **nothing**: every `resolve` call walks the rungs live, because a point
+    resolved once is stale the moment the page moves. The only cache is the
+    capability profile held by the store behind `capabilities`, whose
+    lifetime is failure-driven with a 24h safety net (ADR-0006) — it caches a
+    description of rungs, never a resolvable point.
     """
 
-    def __init__(self, cdp: CdpClient | None = None, wmctrl: WmctrlClient | None = None) -> None:
+    def __init__(
+        self,
+        cdp: CdpClient | None = None,
+        wmctrl: WmctrlClient | None = None,
+        capabilities: CapabilitySource | None = None,
+    ) -> None:
+        if capabilities is not None and not callable(capabilities):
+            raise ValueError(
+                "capabilities must be a callable taking the app name and "
+                f"returning a CapabilityProfile or None, got {type(capabilities).__name__}"
+            )
         self._cdp = cdp
         self._wmctrl = wmctrl
+        self._capabilities = capabilities
 
     def rung_order(self, profile: CapabilityProfile | None) -> tuple[GroundingMethod, ...]:
         """The rungs to try, in order, for `profile`.
@@ -68,6 +103,8 @@ class Resolver:
         target: str,
         window_hint: str | None = None,
         profile: CapabilityProfile | None = None,
+        *,
+        app: str | None = None,
     ) -> GroundingResult:
         """Locate `target`, returning `(x, y)` and the rung that found it.
 
@@ -76,12 +113,23 @@ class Resolver:
                 `"minimize this window"`.
             window_hint: title substring of the app window to act on. Used to
                 select the CDP page and to find the EWMH window.
-            profile: optional `CapabilityProfile` (ADR-0006) constraining rungs.
+            profile: optional `CapabilityProfile` constraining rungs. Always
+                tried before `capabilities`; pass one when the caller already
+                holds the profile.
+            app: name of the app being acted on. When `profile` is `None` and
+                `app` is given, the profile is looked up live through the
+                capability source (if the resolver has one) — this is the
+                capability-first path: an entry ruling out rungs skips them;
+                a lookup miss or a failing source walks the full waterfall.
 
         Returns:
             `GroundingResult(found=True, x, y, method=...)` on success, or
-            `GroundingResult(found=False)` when nothing locates the target.
+            `GroundingResult(found=False)` when nothing locates the target —
+            the caller routes that to the Vision Gate. No exception escapes
+            this method: every rung failure degrades to a miss.
         """
+        if profile is None and self._capabilities is not None and app is not None:
+            profile = self._profile_for(app)
         for method in self.rung_order(profile):
             if method is GroundingMethod.EWMH:
                 result = self._try_ewmh(target, window_hint)
@@ -90,6 +138,13 @@ class Resolver:
             if result is not None:
                 return result
         return GroundingResult(found=False)
+
+    def _profile_for(self, app: str) -> CapabilityProfile | None:
+        """Ask the capability source about `app`; degrade any failure to None."""
+        try:
+            return self._capabilities(app)
+        except Exception:  # noqa: BLE001 - corrupt capability data claims nothing
+            return None
 
     # -- rungs ------------------------------------------------------------
 
@@ -135,11 +190,16 @@ class Resolver:
         return GroundingResult(found=True, x=x, y=y, method=GroundingMethod.EWMH)
 
 
-def build_default_resolver(port: int = 9222) -> Resolver:
+def build_default_resolver(
+    port: int = 9222, capabilities: CapabilitySource | None = None
+) -> Resolver:
     """Construct a resolver wired to a real Chrome and a real `wmctrl`.
 
     Kept as an explicit factory so importing this module (and constructing a
     test resolver) never touches the network or spawns a process.
+
+    `capabilities` is the App-Capabilities source consulted on
+    `resolve(app=...)`; see `Resolver` for its contract.
     """
     from thera.grounding.cdp import WebSocketTransport, discover_page_websocket_url
 
@@ -149,7 +209,7 @@ def build_default_resolver(port: int = 9222) -> Resolver:
     except CdpError:
         # No browser right now; the resolver will degrade to EWMH.
         cdp = None
-    return Resolver(cdp=cdp, wmctrl=WmctrlClient())
+    return Resolver(cdp=cdp, wmctrl=WmctrlClient(), capabilities=capabilities)
 
 
-__all__ = ["Resolver", "build_default_resolver"]
+__all__ = ["CapabilitySource", "Resolver", "build_default_resolver"]
