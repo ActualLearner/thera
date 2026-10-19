@@ -77,3 +77,15 @@ Tier 1 is built and tested alone first. The resolver's cheap rungs (DOM, EWMH) s
 - **Proactive theme/layout change detection** — not cheaply detectable; failure-driven invalidation is the honest signal.
 - **Predictive ground-truth classifier for "cli / advanced / vision"** — the resolver already returns the answer empirically in ~20–50ms; a classifier would guess where a probe can simply ask. Capability lookup plus a cheap canvas query replaces it.
 - **Point-at-it fallback** — rejected; redundant with clicking.
+
+## Addendum (2026-10-19): EWMH is exempt from canvas-profile skipping
+
+The ticket-06 grounding resolver deliberately deviates from the canvas example
+above: `capabilities["canvas-app"] = {dom: false, a11y: false, canvas: true}`
+skips the DOM and AX rungs but **does not** skip EWMH. Frame-button actions
+(minimize/maximize/close) are window-manager operations that apply to canvas
+apps just as much as to any other window, and vision remains Tier-2-only, so
+dropping EWMH would strand those actions with no fast path. Recorded here so
+the deviation is visible where the original example lives; pinned by
+`test_canvas_profile_with_no_dom_or_a11y_falls_to_ewmh_only`.
+

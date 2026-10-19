@@ -8,6 +8,7 @@ no browser and no X display required.
 from __future__ import annotations
 
 import json
+import logging
 
 from thera.contracts import CapabilityProfile, GroundingMethod
 from thera.grounding.cdp import CdpClient, CdpError, FakeCdpTransport
@@ -18,6 +19,55 @@ from thera.grounding.resolver import Resolver
 # --------------------------------------------------------------------------
 # Helpers
 # --------------------------------------------------------------------------
+
+#: Marker carried by the viewport-metrics expression (see cdp.py); the fake
+#: transport answers that Runtime.evaluate call separately.
+METRICS_MARKER = "thera:viewport-metrics"
+
+
+def _identity_metrics():
+    """Viewport metrics that leave CSS pixels equal to screen pixels."""
+    return json.dumps(
+        {
+            "result": {
+                "type": "object",
+                "value": {
+                    "screenX": 0,
+                    "screenY": 0,
+                    "outerW": 800,
+                    "outerH": 600,
+                    "innerW": 800,
+                    "innerH": 600,
+                    "dpr": 1,
+                },
+            }
+        }
+    )
+
+
+def _metrics(screenX=0, screenY=0, outerW=1000, outerH=800, innerW=900, innerH=700, dpr=1.5):
+    return json.dumps(
+        {
+            "result": {
+                "type": "object",
+                "value": {
+                    "screenX": screenX,
+                    "screenY": screenY,
+                    "outerW": outerW,
+                    "outerH": outerH,
+                    "innerW": innerW,
+                    "innerH": innerH,
+                    "dpr": dpr,
+                },
+            }
+        }
+    )
+
+
+def _cdp(responses, *, metrics=None):
+    return FakeCdpTransport(
+        responses, evaluate={METRICS_MARKER: metrics or _identity_metrics()}
+    )
 
 
 def _rect(x, y, w, h):
@@ -73,7 +123,7 @@ def test_resolver_satisfies_grounding_resolver_protocol():
 
 
 def test_dom_hit_returns_coords_and_method_dom():
-    transport = FakeCdpTransport({"Runtime.evaluate": _rect(100, 200, 80, 40)})
+    transport = _cdp({"Runtime.evaluate": _rect(100, 200, 80, 40)})
     resolver = Resolver(cdp=_client(transport), wmctrl=_wmctrl_client())
     result = resolver.resolve("Save")
     assert result.found
@@ -81,11 +131,27 @@ def test_dom_hit_returns_coords_and_method_dom():
     assert result.method is GroundingMethod.DOM
 
 
-def test_window_hint_is_used_to_pick_the_page():
-    transport = FakeCdpTransport({"Runtime.evaluate": _rect(1, 2, 3, 4)})
+def test_dom_hit_is_reported_in_screen_pixels_not_viewport_pixels():
+    # Review H3: the CDP rung reads viewport CSS px but must report screen px,
+    # so a non-origin window with dpr != 1 yields the converted point.
+    transport = _cdp(
+        {"Runtime.evaluate": _rect(10, 20, 40, 20)},  # css centre (30, 30)
+        metrics=_metrics(screenX=100, screenY=50, outerW=1000, outerH=800, innerW=900, innerH=700, dpr=1.5),
+    )
+    resolver = Resolver(cdp=_client(transport), wmctrl=_wmctrl_client())
+    result = resolver.resolve("Save")
+    assert result.found
+    assert (result.x, result.y) == (245, 195)
+    assert (result.x, result.y) != (30, 30)
+
+
+def test_window_hint_is_forwarded_and_ewmh_only_scoping_today():
+    # Review L2: the hint is forwarded to CDP as a query param (a hook for
+    # future page scoping); the current transport ignores it for page selection.
+    # EWMH is where it actually selects the window.
+    transport = _cdp({"Runtime.evaluate": _rect(1, 2, 3, 4)})
     resolver = Resolver(cdp=_client(transport), wmctrl=_wmctrl_client())
     resolver.resolve("Save", window_hint="Chromium")
-    # The hint must reach CDP as a query param on the first call, not be ignored.
     method, params = transport.calls[0]
     assert method == "Runtime.evaluate"
     assert "Chromium" in json.dumps(params)
@@ -97,12 +163,9 @@ def test_window_hint_is_used_to_pick_the_page():
 
 
 def test_dom_miss_falls_through_to_ax_tree():
-    transport = FakeCdpTransport(
+    transport = _cdp(
         {
             "Runtime.evaluate": _no_dom_element(),
-            # Complete, clean DOM miss: selector query also comes up empty.
-            "DOM.getDocument": json.dumps({"root": {"nodeId": 1}}),
-            "DOM.querySelector": json.dumps({"nodeId": 0}),
             "Accessibility.getFullAXTree": _ax_tree(
                 [
                     {
@@ -121,16 +184,18 @@ def test_dom_miss_falls_through_to_ax_tree():
     assert result.found
     assert (result.x, result.y) == (50, 25)
     assert result.method is GroundingMethod.AX_TREE
-    # The DOM rung really ran and really missed, rather than raising early.
-    assert "DOM.querySelector" in [m for m, _ in transport.calls]
+    # The DOM rung really ran and really missed (one text-walk evaluate), and
+    # the natural-language target never became a CSS selector (review M3).
+    calls = [m for m, _ in transport.calls]
+    assert "Runtime.evaluate" in calls
+    assert "DOM.querySelector" not in calls
 
 
 def test_protocol_error_on_dom_rung_still_falls_through_to_ax_tree():
     # A malformed DOM reply must not abort the whole resolve; the AX rung runs.
-    transport = FakeCdpTransport(
+    transport = _cdp(
         {
-            "Runtime.evaluate": _no_dom_element(),
-            "DOM.getDocument": "not json",
+            "Runtime.evaluate": "not json",
             "Accessibility.getFullAXTree": _ax_tree(
                 [
                     {
@@ -150,17 +215,17 @@ def test_protocol_error_on_dom_rung_still_falls_through_to_ax_tree():
     assert result.method is GroundingMethod.AX_TREE
 
 
-def _clean_miss_transport(extra=None):
+def _clean_miss_transport(extra=None, *, metrics=None):
     """A transport where both CDP rungs miss cleanly."""
     responses = {
         "Runtime.evaluate": _no_dom_element(),
-        "DOM.getDocument": json.dumps({"root": {"nodeId": 1}}),
-        "DOM.querySelector": json.dumps({"nodeId": 0}),
         "Accessibility.getFullAXTree": _ax_tree([]),
     }
     if extra:
         responses.update(extra)
-    return FakeCdpTransport(responses)
+    return FakeCdpTransport(
+        responses, evaluate={METRICS_MARKER: metrics or _identity_metrics()}
+    )
 
 
 def test_dom_and_ax_miss_fall_through_to_ewmh():
@@ -296,6 +361,21 @@ def test_nothing_available_returns_found_false_rather_than_raising():
     assert result.method is None
 
 
+def test_malformed_cdp_replies_degrade_to_a_clean_miss():
+    # Review M2: wrong-shaped DOM/AX replies are normalised to CdpError, which
+    # the resolver already treats as a rung miss — resolve never raises.
+    transport = _cdp(
+        {
+            "Runtime.evaluate": json.dumps([1, 2]),  # list, not an envelope
+            "Accessibility.getFullAXTree": json.dumps([1, 2]),
+        }
+    )
+    resolver = Resolver(cdp=_client(transport), wmctrl=_wmctrl_client())
+    result = resolver.resolve("Frobnicate", window_hint="Chromium")
+    assert result.found is False
+    assert result.method is None
+
+
 # --------------------------------------------------------------------------
 # Vision is out of scope (ADR-0005)
 # --------------------------------------------------------------------------
@@ -325,7 +405,8 @@ def test_grounding_package_never_references_vision():
 
 
 def test_canvas_profile_with_no_dom_or_a11y_falls_to_ewmh_only():
-    # A canvas app has neither DOM nor a11y; EWMH still covers its frame.
+    # A canvas app has neither DOM nor a11y; EWMH still covers its frame
+    # (deliberate ticket-06 deviation — see the ADR-0006 addendum).
     profile = CapabilityProfile(
         app="figma",
         has_cli=None,
@@ -391,9 +472,7 @@ def test_capability_source_supplies_profile_and_skips_ruled_out_rungs():
 def test_capability_source_miss_runs_the_full_waterfall():
     # A cache miss is the ADR's trigger for the waterfall: the source answers
     # None and every rung runs.
-    transport = _clean_miss_transport(
-        {"Runtime.evaluate": _rect(10, 20, 4, 4)}
-    )
+    transport = _clean_miss_transport({"Runtime.evaluate": _rect(10, 20, 4, 4)})
     resolver = Resolver(
         cdp=_client(transport),
         wmctrl=_wmctrl_client(),
@@ -424,6 +503,33 @@ def test_capability_source_raising_degrades_to_waterfall():
     assert result.method is GroundingMethod.DOM
 
 
+def test_capability_source_returning_a_dict_degrades_to_waterfall():
+    # Review M1: a malformed (wrong-type) return must not reach `.has_dom` and
+    # raise AttributeError out of resolve — it claims nothing and the waterfall
+    # runs. The dict would have disabled the DOM rung if it were trusted.
+    transport = _clean_miss_transport({"Runtime.evaluate": _rect(10, 20, 4, 4)})
+    resolver = Resolver(
+        cdp=_client(transport),
+        wmctrl=_wmctrl_client(),
+        capabilities=lambda app: {"has_dom": False, "has_a11y": False},
+    )
+    result = resolver.resolve("Save", window_hint="Chromium", app="chromium")
+    assert result.found
+    assert result.method is GroundingMethod.DOM
+
+
+def test_capability_source_returning_junk_object_degrades_to_waterfall():
+    transport = _clean_miss_transport({"Runtime.evaluate": _rect(10, 20, 4, 4)})
+    resolver = Resolver(
+        cdp=_client(transport),
+        wmctrl=_wmctrl_client(),
+        capabilities=lambda app: object(),
+    )
+    result = resolver.resolve("Save", window_hint="Chromium", app="chromium")
+    assert result.found
+    assert result.method is GroundingMethod.DOM
+
+
 def test_explicit_profile_takes_precedence_and_source_is_not_consulted():
     transport = _clean_miss_transport()
     seen: list[str] = []
@@ -442,7 +548,7 @@ def test_explicit_profile_takes_precedence_and_source_is_not_consulted():
 def test_no_app_and_no_source_behaves_as_before():
     # The provider is optional; without app/source the plain waterfall is the
     # order. Everything misses in CDP, so both CDP rungs really walk: the DOM
-    # expressions first, the AX tree after — and EWMH finally finds the frame
+    # expression first, the AX tree after — and EWMH finally finds the frame
     # button (result.method below).
     transport = _clean_miss_transport()
     resolver = Resolver(cdp=_client(transport), wmctrl=_wmctrl_client())
@@ -521,7 +627,10 @@ def test_resolution_is_live_every_call_and_never_cached():
     # whatever the live page is saying *now* — not the first answer.
     class LiveTransport(FakeCdpTransport):
         def call(self, method, params):
-            if method == "Runtime.evaluate":
+            if method == "Runtime.evaluate" and "getBoundingClientRect" in params.get(
+                "expression", ""
+            ):
+                self.calls.append((method, params))
                 return next(_responses)
             return super().call(method, params)
 
@@ -532,9 +641,53 @@ def test_resolution_is_live_every_call_and_never_cached():
             _no_dom_element(),
         ]
     )
-    transport = LiveTransport({})
+    transport = LiveTransport({}, evaluate={METRICS_MARKER: _identity_metrics()})
     resolver = Resolver(cdp=_client(transport), wmctrl=_wmctrl_client())
     first = resolver.resolve("Save", window_hint="Chromium")
     second = resolver.resolve("Save", window_hint="Chromium")
     assert (first.x, first.y) == (12, 22)
     assert (second.x, second.y) == (101, 101), "second resolve was served from the first"
+
+
+# --------------------------------------------------------------------------
+# build_default_resolver: degrade loudly, not silently (review H4)
+# --------------------------------------------------------------------------
+
+
+def test_build_default_resolver_warns_and_degrades_when_cdp_unavailable(monkeypatch, caplog):
+    import thera.grounding.cdp as cdp_module
+    import thera.grounding.resolver as resolver_module
+
+    def no_browser(**kwargs):
+        raise CdpError("could not reach http://127.0.0.1:9222/json")
+
+    monkeypatch.setattr(cdp_module, "discover_page_websocket_url", no_browser)
+    with caplog.at_level(logging.WARNING, logger="thera.grounding.resolver"):
+        resolver = resolver_module.build_default_resolver(port=9222)
+    assert resolver._cdp is None
+    assert resolver._wmctrl is not None
+    assert any("EWMH-only" in record.getMessage() for record in caplog.records)
+
+
+def test_build_default_resolver_warns_when_websocket_client_is_missing(monkeypatch, caplog):
+    import thera.grounding.cdp as cdp_module
+    import thera.grounding.resolver as resolver_module
+
+    monkeypatch.setattr(
+        cdp_module, "discover_page_websocket_url", lambda **kwargs: "ws://127.0.0.1:9222/x"
+    )
+
+    def missing_import(url, **kwargs):
+        raise CdpError(
+            "the CDP grounding rung needs the `websocket-client` package; "
+            "install it with `pip install websocket-client`"
+        )
+
+    monkeypatch.setattr(cdp_module, "WebSocketTransport", missing_import)
+    with caplog.at_level(logging.WARNING, logger="thera.grounding.resolver"):
+        resolver = resolver_module.build_default_resolver(port=9222)
+    assert resolver._cdp is None
+    assert resolver._wmctrl is not None
+    messages = " ".join(record.getMessage() for record in caplog.records)
+    assert "websocket-client" in messages
+    assert "EWMH-only" in messages

@@ -42,6 +42,46 @@ def test_parse_wmctrl_list_tolerates_blank_lines():
     assert parse_wmctrl_list("\n\n" + WMCTRL_LIST + "\n") == parse_wmctrl_list(WMCTRL_LIST)
 
 
+def test_parse_wmctrl_list_rejects_zero_size_window():
+    # Review H2: a zero-size window cannot be grounded, so it is skipped.
+    listing = (
+        "0x01  0 0 0 0 0 h Ghost\n"
+        "0x02  0 10 10 100 100 h Real\n"
+    )
+    windows = parse_wmctrl_list(listing)
+    assert [w.window_id for w in windows] == ["0x02"]
+
+
+def test_parse_wmctrl_list_rejects_negative_sizes():
+    listing = (
+        "0x01  0 0 0 -800 -600 h Bad\n"
+        "0x02  0 10 10 100 100 h Real\n"
+    )
+    assert [w.window_id for w in parse_wmctrl_list(listing)] == ["0x02"]
+
+
+def test_parse_wmctrl_list_rejects_absurd_origin():
+    # -100511 is the verified garbage-origin case from review H2.
+    listing = (
+        "0x01  0 -100511 -100511 800 600 h Garbage\n"
+        "0x02  0 10 10 100 100 h Real\n"
+    )
+    assert [w.window_id for w in parse_wmctrl_list(listing)] == ["0x02"]
+
+
+def test_parse_wmctrl_list_accepts_plausible_negative_origin():
+    # A monitor to the left/above puts a real window at a negative origin
+    # within the X11 16-bit coordinate range.
+    listing = "0x01  0 -1920 -120 800 600 h LeftMonitor\n"
+    windows = parse_wmctrl_list(listing)
+    assert len(windows) == 1
+    assert (windows[0].x, windows[0].y) == (-1920, -120)
+
+
+def test_parse_wmctrl_list_skips_all_garbage_lines():
+    assert parse_wmctrl_list("this is not wmctrl output at all\n") == []
+
+
 def test_find_window_matches_title_substring_case_insensitively():
     client = WmctrlClient(runner=lambda argv: WMCTRL_LIST)
     win = client.find_window("chromium")
@@ -78,6 +118,18 @@ def test_parse_frame_extents():
 def test_parse_frame_extents_empty_is_zero():
     extents = parse_frame_extents("")
     assert extents == FrameGeometry(left=0, right=0, top=0, bottom=0)
+
+
+def test_parse_frame_extents_rejects_negative():
+    # Review H2: a negative extent is corrupt; collapse to a zero frame.
+    assert parse_frame_extents("_NET_FRAME_EXTENTS(CARDINAL) = -1, 1, 28, 1") == FrameGeometry()
+
+
+def test_parse_frame_extents_rejects_huge():
+    assert parse_frame_extents(
+        "_NET_FRAME_EXTENTS(CARDINAL) = 1, 1, 999999, 1"
+    ) == FrameGeometry()
+
 
 
 def test_frame_button_point_close_is_top_right():

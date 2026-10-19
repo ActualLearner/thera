@@ -19,6 +19,7 @@ must not have to catch transport errors.
 
 from __future__ import annotations
 
+import logging
 from typing import Callable
 
 from thera.contracts import CapabilityProfile, GroundingMethod, GroundingResult
@@ -30,6 +31,8 @@ from thera.grounding.ewmh import (
     frame_button_point,
     match_frame_button,
 )
+
+logger = logging.getLogger(__name__)
 
 #: Rungs in waterfall order, as `GroundingMethod` values.
 _LADDER = (GroundingMethod.DOM, GroundingMethod.AX_TREE, GroundingMethod.EWMH)
@@ -53,9 +56,10 @@ class Resolver:
             *which app* it is acting on (`resolve(app=...)`); a profile the
             source returns limits the rungs to the ones it leaves open, a
             `None` answer means "unknown, walk the full waterfall", and a
-            source that raises is degraded to `None` — dead/corrupt capability
-            data claims nothing. An explicit `profile` argument to `resolve`
-            always wins and skips the source.
+            source that raises *or returns a non-`CapabilityProfile` value* is
+            degraded to `None` — dead/corrupt capability data claims nothing.
+            An explicit `profile` argument to `resolve` always wins and skips
+            the source.
 
     Caching is deliberate and two-layered. The resolver itself caches
     **nothing**: every `resolve` call walks the rungs live, because a point
@@ -86,7 +90,10 @@ class Resolver:
         With no profile the full ladder runs. With a profile, rungs the profile
         marks unavailable are dropped: `has_dom=False` removes DOM, and
         `has_a11y=False` removes the AX tree. EWMH has no profile flag (it is
-        window-manager state, always present on X11) and so always remains.
+        window-manager state, always present on X11) and so always remains —
+        including for canvas profiles, where ADR-0006's example skips rungs 1-4
+        but frame-button actions still apply (deliberate ticket-06 deviation;
+        see the ADR addendum dated 2026-10-19).
         """
         if profile is None:
             return _LADDER
@@ -111,8 +118,11 @@ class Resolver:
         Args:
             target: natural-language description, e.g. `"Save button"` or
                 `"minimize this window"`.
-            window_hint: title substring of the app window to act on. Used to
-                select the CDP page and to find the EWMH window.
+            window_hint: title substring of the app window to act on. It is
+                forwarded to each CDP call under a private key for future
+                scoping; the current transport ignores it for page selection
+                (page choice happens in `discover_page_websocket_url`) and the
+                EWMH rung uses it to find the window.
             profile: optional `CapabilityProfile` constraining rungs. Always
                 tried before `capabilities`; pass one when the caller already
                 holds the profile.
@@ -140,11 +150,20 @@ class Resolver:
         return GroundingResult(found=False)
 
     def _profile_for(self, app: str) -> CapabilityProfile | None:
-        """Ask the capability source about `app`; degrade any failure to None."""
+        """Ask the capability source about `app`; degrade any failure to None.
+
+        A source that raises, or that returns anything other than a
+        `CapabilityProfile`/`None` (e.g. a raw `dict` from a stale store),
+        claims nothing: we return `None` so the full waterfall runs. This keeps
+        the "no exception escapes `resolve`" contract.
+        """
         try:
-            return self._capabilities(app)
+            result = self._capabilities(app)
         except Exception:  # noqa: BLE001 - corrupt capability data claims nothing
             return None
+        if result is None or isinstance(result, CapabilityProfile):
+            return result
+        return None
 
     # -- rungs ------------------------------------------------------------
 
@@ -186,7 +205,19 @@ class Resolver:
         except WmctrlError:
             return None
 
+        # Corrupt geometry claims nothing (H2): a zero/negative size cannot be a
+        # window, a frame with no titlebar (top <= 0) has no titlebar button to
+        # locate, and a computed point off-screen is not something to click.
+        if window.width <= 0 or window.height <= 0:
+            return None
+        if min(extents.left, extents.right, extents.top, extents.bottom) < 0:
+            return None
+        if extents.top <= 0:
+            return None
+
         x, y = frame_button_point(window, extents, button)
+        if x < 0 or y < 0:
+            return None
         return GroundingResult(found=True, x=x, y=y, method=GroundingMethod.EWMH)
 
 
@@ -206,8 +237,14 @@ def build_default_resolver(
     try:
         ws_url = discover_page_websocket_url(port=port)
         cdp = CdpClient(WebSocketTransport(ws_url))
-    except CdpError:
-        # No browser right now; the resolver will degrade to EWMH.
+    except CdpError as exc:
+        # No browser (or no `websocket-client`) right now; the DOM + AX rungs
+        # are disabled and the resolver degrades to EWMH-only. Never silent:
+        # the reason is logged so a missing dependency is diagnosable.
+        logger.warning(
+            "DOM+AX grounding rungs disabled (%s); falling back to EWMH-only grounding",
+            exc,
+        )
         cdp = None
     return Resolver(cdp=cdp, wmctrl=WmctrlClient(), capabilities=capabilities)
 

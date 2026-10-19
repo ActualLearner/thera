@@ -20,6 +20,17 @@ from typing import Callable
 #: A subprocess runner: takes an argv list, returns stdout as text.
 Runner = Callable[[list[str]], str]
 
+#: Plausibility bounds for `wmctrl` geometry. X11 window coordinates are signed
+#: 16-bit (`INT16`), so a real window origin lies within `[-32768, 32767]` —
+#: a negative origin in that range is a normal multi-monitor setup, anything
+#: outside it is corrupt data. Sizes are likewise 16-bit and must be positive.
+_COORD_MIN = -32768
+_COORD_MAX = 32767
+
+#: Plausibility bound for `_NET_FRAME_EXTENTS`. A frame is a small pixel count
+#: by construction; a titlebar/border larger than a 4K dimension is corrupt.
+_EXTENT_MAX = 4096
+
 
 def _default_runner(argv: list[str]) -> str:
     """Run `argv` via subprocess, raising `WmctrlError` on any failure."""
@@ -97,6 +108,10 @@ def parse_wmctrl_list(text: str) -> list[Window]:
 
     Columns are: window id, desktop, x, y, width, height, machine, title.
     The title is everything after the machine column and may contain spaces.
+
+    Corrupt geometry claims nothing: a line whose width/height is not positive,
+    or whose origin/size falls outside the X11 16-bit coordinate range, is
+    skipped rather than turned into a fabricated window.
     """
     windows: list[Window] = []
     for line in text.splitlines():
@@ -108,19 +123,26 @@ def parse_wmctrl_list(text: str) -> list[Window]:
         window_id, _desktop, x, y, width, height, _machine = parts[:7]
         title = parts[7] if len(parts) > 7 else ""
         try:
-            windows.append(
-                Window(
-                    window_id=window_id,
-                    x=int(x),
-                    y=int(y),
-                    width=int(width),
-                    height=int(height),
-                    title=title,
-                )
-            )
+            x_i, y_i, width_i, height_i = int(x), int(y), int(width), int(height)
         except ValueError:
             # Not a geometry line we understand; skip rather than crash.
             continue
+        if width_i <= 0 or height_i <= 0:
+            continue
+        if width_i > _COORD_MAX or height_i > _COORD_MAX:
+            continue
+        if not (_COORD_MIN <= x_i <= _COORD_MAX and _COORD_MIN <= y_i <= _COORD_MAX):
+            continue
+        windows.append(
+            Window(
+                window_id=window_id,
+                x=x_i,
+                y=y_i,
+                width=width_i,
+                height=height_i,
+                title=title,
+            )
+        )
     return windows
 
 
@@ -128,7 +150,9 @@ def parse_frame_extents(text: str) -> FrameGeometry:
     """Parse `xprop _NET_FRAME_EXTENTS` output: `... = left, right, top, bottom`.
 
     Tolerates the `= ` prefix being absent (some callers pass just the value)
-    and returns a zero frame for anything unparseable.
+    and returns a zero frame for anything unparseable. Negative or absurd
+    extents (beyond `_EXTENT_MAX`) are treated as unparseable and collapse to a
+    zero frame, so a corrupt `xprop` reply claims nothing.
     """
     values = text.split("=", 1)[1].strip() if "=" in text else text.strip()
     if not values:
@@ -138,6 +162,8 @@ def parse_frame_extents(text: str) -> FrameGeometry:
     except ValueError:
         return FrameGeometry()
     if len(numbers) != 4:
+        return FrameGeometry()
+    if any(number < 0 or number > _EXTENT_MAX for number in numbers):
         return FrameGeometry()
     left, right, top, bottom = numbers
     return FrameGeometry(left=left, right=right, top=top, bottom=bottom)
@@ -159,17 +185,18 @@ def frame_button_point(
     """Compute the centre of a frame button in *screen* coordinates.
 
     The frame buttons are drawn by the WM inside the titlebar strip that sits
-    `extents.top` pixels above the client area. Their horizontal positions are
-    laid out right-to-left (close outermost). Since the exact per-theme
-    positions are not exposed by EWMH, we approximate: buttons are
-    `button_size` wide, separated by the remaining titlebar width, and the
-    outermost sits `titlebar_button_gap` pixels inside the frame's right edge.
+    `extents.top` pixels above the client area. Their exact per-theme
+    positions are not exposed by EWMH, so we approximate: each button is
+    `button_size` wide, buttons sit *adjacent* to one another (centre spacing
+    equals `button_size`), the strip is laid out right-to-left with `close`
+    outermost, and the outermost button's right edge sits
+    `titlebar_button_gap` pixels inside the frame's right edge.
 
     Args:
         window: client geometry from `wmctrl -lG` (content-area origin/size).
         extents: `_NET_FRAME_EXTENTS` for the same window.
         button: one of `"minimize"`, `"maximize"`, `"close"`.
-        button_size: nominal button width in pixels.
+        button_size: nominal button width in pixels (also the centre spacing).
         titlebar_button_gap: gap between the right frame edge and the close button.
 
     Returns:
