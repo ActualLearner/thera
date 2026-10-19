@@ -132,8 +132,12 @@ def test_dom_hit_returns_coords_and_method_dom():
 
 
 def test_dom_hit_is_reported_in_screen_pixels_not_viewport_pixels():
-    # Review H3: the CDP rung reads viewport CSS px but must report screen px,
-    # so a non-origin window with dpr != 1 yields the converted point.
+    # Review H3/F1: the CDP rung reads viewport CSS px but must report device
+    # (screen) px, scaling the whole CSS sum by dpr.
+    # Independent derivation: css centre (30, 30), screenX/Y=100/50, chrome
+    # 1000-900=100 and 800-700=100, dpr 1.5 ->
+    # x=(100+100+30)*1.5=345, y=(50+100+30)*1.5=270. The pre-fix formula gave
+    # (245, 195) and identity would give (30, 30).
     transport = _cdp(
         {"Runtime.evaluate": _rect(10, 20, 40, 20)},  # css centre (30, 30)
         metrics=_metrics(screenX=100, screenY=50, outerW=1000, outerH=800, innerW=900, innerH=700, dpr=1.5),
@@ -141,7 +145,7 @@ def test_dom_hit_is_reported_in_screen_pixels_not_viewport_pixels():
     resolver = Resolver(cdp=_client(transport), wmctrl=_wmctrl_client())
     result = resolver.resolve("Save")
     assert result.found
-    assert (result.x, result.y) == (245, 195)
+    assert (result.x, result.y) == (345, 270)
     assert (result.x, result.y) != (30, 30)
 
 
@@ -245,6 +249,74 @@ def test_ewmh_frame_button_coords_are_computed_from_extents():
     # close x = 300 + 800 + 1 - gap(4) - size//2(8) = 1089
     # close y = 200 - 28//2 = 186
     assert (result.x, result.y) == (1089, 186)
+
+
+def _negative_monitor_runner(argv):
+    if argv[0] == "wmctrl":
+        return "0x0b  0 -1920 -120 800 600 host Left Monitor\n"
+    return "_NET_FRAME_EXTENTS(CARDINAL) = 1, 1, 28, 1\n"
+
+
+def test_ewmh_grounds_a_left_of_primary_monitor_window_at_negative_coords():
+    # Review F2: a monitor to the left/above the primary has a negative origin;
+    # the computed point is legitimately negative and must be kept.
+    resolver = Resolver(
+        cdp=_client(_clean_miss_transport()),
+        wmctrl=WmctrlClient(runner=_negative_monitor_runner),
+    )
+    result = resolver.resolve("close", window_hint="Left Monitor")
+    assert result.found
+    assert result.method is GroundingMethod.EWMH
+    # close: frame_right = -1920 + 800 + 1 = -1119; centre_x = -1119 - 4 - 8 = -1131
+    # centre_y = -120 - 28//2 = -134
+    assert (result.x, result.y) == (-1131, -134)
+
+
+class _StubWmctrl:
+    """A degraded/injected client that bypasses `parse_wmctrl_list`."""
+
+    def __init__(self, window, extents):
+        self._window = window
+        self._extents = extents
+
+    def find_window(self, hint):
+        return self._window
+
+    def frame_extents(self, window):
+        return self._extents
+
+
+def test_injected_client_with_extreme_geometry_is_rejected():
+    # Review F3: the resolver's guard reuses the parser's bounds, so an injected
+    # client returning out-of-range geometry still cannot produce a point.
+    from thera.grounding.ewmh import FrameGeometry, Window
+
+    resolver = Resolver(
+        cdp=_client(_clean_miss_transport()),
+        wmctrl=_StubWmctrl(
+            Window(window_id="0xffff", x=100000, y=0, width=800, height=600, title="Bogus"),
+            FrameGeometry(left=1, right=1, top=28, bottom=1),
+        ),
+    )
+    result = resolver.resolve("close", window_hint="Bogus")
+    assert result.found is False
+    assert result.method is None
+
+
+def test_injected_client_with_absurd_frame_is_rejected():
+    from thera.grounding.ewmh import FrameGeometry, Window
+
+    resolver = Resolver(
+        cdp=_client(_clean_miss_transport()),
+        wmctrl=_StubWmctrl(
+            Window(window_id="0x1", x=0, y=0, width=800, height=600, title="Bogus"),
+            FrameGeometry(left=1, right=1, top=99999, bottom=1),
+        ),
+    )
+    result = resolver.resolve("close", window_hint="Bogus")
+    assert result.found is False
+    assert result.method is None
+
 
 
 def test_total_miss_returns_found_false_with_no_method_and_never_vision():

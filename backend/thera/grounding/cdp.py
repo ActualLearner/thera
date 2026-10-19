@@ -541,27 +541,34 @@ class CdpClient:
     def _screen_point(
         self, css_point: tuple[int, int], method: str, window_hint: str | None = None
     ) -> CdpPoint:
-        """Convert a viewport-CSS-pixel centre to screen pixels.
+        """Convert a viewport-CSS-pixel centre to *device* (screen) pixels.
 
-        Formula (per the ticket-06 review, kept in one place so it is applied
-        consistently)::
+        CSSOM View reports `window.screenX/screenY` and `outerWidth/Height`/
+        `innerWidth/Height` in CSS pixels, while `xdotool` addresses device
+        (framebuffer) pixels. So the *entire* screen-space sum is scaled by the
+        device-pixel ratio::
 
-            screen_x = screenX + (outerW - innerW) + css_x * dpr
-            screen_y = screenY + (outerH - innerH) + css_y * dpr
+            screen_x = (screenX + (outerW - innerW) + css_x) * dpr
+            screen_y = (screenY + (outerH - innerH) + css_y) * dpr
 
-        `screenX/screenY` is the outer window's top-left on screen; the
+        `screenX/screenY` is the outer window's top-left on screen and the
         `outer - inner` term is the browser chrome (the strip above/left of the
-        viewport). `dpr` scales the CSS-pixel offset within the page to device
-        pixels. This is an approximation — `outerWidth - innerWidth` lumps left
-        and right chrome together instead of giving the left chrome exactly —
-        but it removes the gross viewport/device origin error and is applied
+        viewport); both are CSS pixels, hence inside the scale. `dpr` folds
+        device scale *and* page zoom into one scalar. Strictly, page zoom scales
+        only the in-page offset (`css_x`), while device scale scales the whole
+        sum; separating the two would need CDP `Browser.getWindowBounds`
+        (window left/top in device pixels) in the same session. We accept the
+        approximation: at zoom != 100% the point lands nearby but slightly
+        off (never the gross viewport/device origin error), which is fine for a
+        button-sized target. `outerWidth - innerWidth` also lumps left and right
+        chrome together instead of giving the left chrome exactly. Applied
         identically to the DOM and AX rungs.
         """
         metrics = self._viewport_metrics(window_hint)
         left_chrome = metrics["outerW"] - metrics["innerW"]
         top_chrome = metrics["outerH"] - metrics["innerH"]
-        x = int(metrics["screenX"] + left_chrome + css_point[0] * metrics["dpr"])
-        y = int(metrics["screenY"] + top_chrome + css_point[1] * metrics["dpr"])
+        x = int((metrics["screenX"] + left_chrome + css_point[0]) * metrics["dpr"])
+        y = int((metrics["screenY"] + top_chrome + css_point[1]) * metrics["dpr"])
         return CdpPoint(x=x, y=y, method=method)
 
     def _query_selector(self, selector: str, window_hint: str | None = None) -> int | None:

@@ -13,6 +13,9 @@ from thera.grounding.ewmh import (
     WmctrlClient,
     WmctrlError,
     frame_button_point,
+    is_plausible_frame,
+    is_plausible_point,
+    is_plausible_window_geometry,
     parse_frame_extents,
     parse_wmctrl_list,
 )
@@ -161,6 +164,33 @@ def test_frame_button_point_rejects_unknown_button():
     extents = FrameGeometry(left=1, right=1, top=28, bottom=1)
     with pytest.raises(ValueError):
         frame_button_point(window, extents, "burger")
+
+
+# --------------------------------------------------------------------------
+# Shared plausibility helpers (used by the parsers *and* the resolver's
+# injected-client guard — review F3)
+# --------------------------------------------------------------------------
+
+
+def test_is_plausible_window_geometry_bounds():
+    assert is_plausible_window_geometry(-1920, -120, 800, 600)  # left-of-primary
+    assert not is_plausible_window_geometry(100000, 0, 800, 600)  # origin too big
+    assert not is_plausible_window_geometry(0, -40000, 800, 600)  # origin too small
+    assert not is_plausible_window_geometry(0, 0, 0, 600)  # zero width
+    assert not is_plausible_window_geometry(0, 0, 800, -600)  # negative height
+
+
+def test_is_plausible_frame_rejects_negative_and_huge():
+    assert is_plausible_frame(FrameGeometry(1, 1, 28, 1))
+    assert not is_plausible_frame(FrameGeometry(-1, 1, 28, 1))
+    assert not is_plausible_frame(FrameGeometry(1, 1, 99999, 1))
+
+
+def test_is_plausible_point_accepts_negative_multi_monitor_and_rejects_extremes():
+    assert is_plausible_point(-1131, -134)
+    assert not is_plausible_point(100789, 0)
+    assert not is_plausible_point(0, -40000)
+
 
 
 def test_wmctrl_client_missing_binary_raises_actionable_error():

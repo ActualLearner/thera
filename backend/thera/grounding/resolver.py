@@ -29,6 +29,9 @@ from thera.grounding.ewmh import (
     WmctrlClient,
     WmctrlError,
     frame_button_point,
+    is_plausible_frame,
+    is_plausible_point,
+    is_plausible_window_geometry,
     match_frame_button,
 )
 
@@ -205,18 +208,24 @@ class Resolver:
         except WmctrlError:
             return None
 
-        # Corrupt geometry claims nothing (H2): a zero/negative size cannot be a
-        # window, a frame with no titlebar (top <= 0) has no titlebar button to
-        # locate, and a computed point off-screen is not something to click.
-        if window.width <= 0 or window.height <= 0:
+        # Corrupt geometry claims nothing (H2/F3): reuse the parser's own
+        # plausibility bounds so the guard holds even when a custom/degraded
+        # client bypasses `parse_wmctrl_list`. A zero/negative size cannot be a
+        # window, a frame with no titlebar (`top <= 0`) has no titlebar button to
+        # locate, and an out-of-range computed point is not something to click.
+        # A *negative* point inside the X11 range is left/above multi-monitor
+        # geometry and is kept (F2).
+        if not is_plausible_window_geometry(
+            window.x, window.y, window.width, window.height
+        ):
             return None
-        if min(extents.left, extents.right, extents.top, extents.bottom) < 0:
+        if not is_plausible_frame(extents):
             return None
         if extents.top <= 0:
             return None
 
         x, y = frame_button_point(window, extents, button)
-        if x < 0 or y < 0:
+        if not is_plausible_point(x, y):
             return None
         return GroundingResult(found=True, x=x, y=y, method=GroundingMethod.EWMH)
 

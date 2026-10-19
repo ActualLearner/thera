@@ -116,9 +116,27 @@ def test_find_by_text_returns_centre_of_bounding_rect():
     assert point.method == "dom"
 
 
-def test_find_by_text_converts_viewport_css_pixels_to_screen_pixels():
-    # Non-origin window, 100px of chrome, dpr 1.5: the naive identity
-    # conversion (30, 30) would misclick. Review H3.
+def test_screen_point_at_origin_scales_the_css_offset_by_dpr():
+    # Independent derivation (CSSOM: screenX=0, no chrome): device offset is
+    # simply css * dpr. css centre of rect(0,0,40,20) is (20, 10); dpr 2 -> (40, 20).
+    transport = _fake(
+        {"Runtime.evaluate": _rect_response(0, 0, 40, 20)},
+        metrics=_metrics(
+            screenX=0, screenY=0, outerW=800, outerH=600, innerW=800, innerH=600, dpr=2
+        ),
+    )
+    client = CdpClient(transport)
+    point = client.find_element("Save")
+    assert point is not None
+    assert (point.x, point.y) == (40, 20)
+
+
+def test_screen_point_scales_the_whole_css_sum_not_just_the_offset():
+    # Independent derivation from the CSSOM rule (screenX=100, chrome=1000-900=100,
+    # css_x=30, dpr=1.5): (100 + 100 + 30) * 1.5 = 345.
+    # Vertical: (50 + (800-700) + 30) * 1.5 = 270.
+    # The earlier buggy formula (screenX + chrome + css*dpr) gives (245, 195);
+    # a naive identity conversion gives (30, 30).
     transport = _fake(
         {"Runtime.evaluate": _rect_response(10, 20, 40, 20)},
         metrics=_metrics(
@@ -128,9 +146,7 @@ def test_find_by_text_converts_viewport_css_pixels_to_screen_pixels():
     client = CdpClient(transport)
     point = client.find_element("Save")
     assert point is not None
-    # css centre (30, 30) -> 100 + (1000-900) + 30*1.5 = 245; 50 + 100 + 45 = 195
-    assert (point.x, point.y) == (245, 195)
-    assert (point.x, point.y) != (30, 30), "identity conversion would misclick"
+    assert (point.x, point.y) == (345, 270)
 
 
 def test_find_by_text_passes_needle_into_evaluated_expression():
@@ -283,8 +299,9 @@ def test_ax_rung_converts_to_screen_coordinates():
     client = CdpClient(transport)
     point = client.find_in_ax_tree("Save")
     assert point is not None
-    # css centre (50, 25) -> 100 + 100 + 75 = 275; 50 + 100 + 37 = 187
-    assert (point.x, point.y) == (275, 187)
+    # Independent derivation (css centre (50, 25)): (100 + 100 + 50) * 1.5 = 375;
+    # (50 + 100 + 25) * 1.5 = 262.5 -> int truncates to 262.
+    assert (point.x, point.y) == (375, 262)
 
 
 def test_find_in_ax_tree_returns_none_on_no_name_match():

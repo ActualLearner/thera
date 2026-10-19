@@ -92,6 +92,48 @@ class FrameGeometry:
     bottom: int = 0
 
 
+# --------------------------------------------------------------------------
+# Plausibility (shared by the parsers and by the resolver's injected-client
+# defense-in-depth checks, so the corrupt-data guard holds even when parsing is
+# bypassed by a custom/degraded client)
+# --------------------------------------------------------------------------
+
+
+def within_coord_bounds(value: int) -> bool:
+    """Whether a single X11 16-bit coordinate/offset is plausible."""
+    return _COORD_MIN <= value <= _COORD_MAX
+
+
+def is_plausible_window_geometry(x: int, y: int, width: int, height: int) -> bool:
+    """Whether a `wmctrl` window rectangle could be a real window.
+
+    Rejects zero/negative sizes and origins or sizes outside the X11 16-bit
+    coordinate range. A *negative* origin inside the range is normal
+    multi-monitor geometry and is accepted.
+    """
+    return (
+        width > 0
+        and height > 0
+        and width <= _COORD_MAX
+        and height <= _COORD_MAX
+        and within_coord_bounds(x)
+        and within_coord_bounds(y)
+    )
+
+
+def is_plausible_frame(extents: FrameGeometry) -> bool:
+    """Whether every frame extent is a non-negative, non-absurd pixel count."""
+    return all(
+        0 <= value <= _EXTENT_MAX
+        for value in (extents.left, extents.right, extents.top, extents.bottom)
+    )
+
+
+def is_plausible_point(x: int, y: int) -> bool:
+    """Whether a computed screen point lies within the X11 coordinate range."""
+    return within_coord_bounds(x) and within_coord_bounds(y)
+
+
 #: Frame buttons we know how to compute, ordered left-to-right as they appear
 #: in the titlebar on GNOME/KDE defaults. `close` therefore sits nearest the
 #: right edge, then `maximize`, then `minimize`.
@@ -127,11 +169,7 @@ def parse_wmctrl_list(text: str) -> list[Window]:
         except ValueError:
             # Not a geometry line we understand; skip rather than crash.
             continue
-        if width_i <= 0 or height_i <= 0:
-            continue
-        if width_i > _COORD_MAX or height_i > _COORD_MAX:
-            continue
-        if not (_COORD_MIN <= x_i <= _COORD_MAX and _COORD_MIN <= y_i <= _COORD_MAX):
+        if not is_plausible_window_geometry(x_i, y_i, width_i, height_i):
             continue
         windows.append(
             Window(
@@ -163,10 +201,11 @@ def parse_frame_extents(text: str) -> FrameGeometry:
         return FrameGeometry()
     if len(numbers) != 4:
         return FrameGeometry()
-    if any(number < 0 or number > _EXTENT_MAX for number in numbers):
-        return FrameGeometry()
     left, right, top, bottom = numbers
-    return FrameGeometry(left=left, right=right, top=top, bottom=bottom)
+    frame = FrameGeometry(left=left, right=right, top=top, bottom=bottom)
+    if not is_plausible_frame(frame):
+        return FrameGeometry()
+    return frame
 
 
 # --------------------------------------------------------------------------
