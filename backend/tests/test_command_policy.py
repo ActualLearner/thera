@@ -153,6 +153,10 @@ def test_assignment_denial_says_the_command_word_is_not_bare():
     assert "bare" in denial.lower() or "assignment" in denial.lower()
 
 
+def test_bash_env_assignment_is_denied_like_any_other_assignment():
+    assert CommandPolicy().check("BASH_ENV=/tmp/inject echo ok") is not None
+
+
 # --------------------------------------------------------------------------
 # Control characters: an embedded NUL cannot be passed to exec(2), and other
 # non-printable bytes have no place in a single-command policy.

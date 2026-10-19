@@ -25,10 +25,12 @@ real desktop or spawn a process. The resolver is typed against the frozen
 The `bash` tool runs with a bash-only environment whose `PATH` is fixed to
 `/usr/bin:/bin:/usr/local/bin`: the allow-list is interpreted against those
 standard directories, so a planted binary earlier on the ambient `PATH` cannot
-resolve. Other tools inherit the ambient environment unchanged (they do not
-execute planner-chosen command text). The `bash` tool also validates the
-stripped command text and executes that exact same text, so the audited string
-is the executed string.
+resolve. `BASH_ENV`, `ENV`, `CDPATH`, `LD_PRELOAD` and `LD_AUDIT` are dropped
+because they let the ambient environment execute code outside the policy.
+Other tools inherit the ambient environment unchanged (they do not execute
+planner-chosen command text). The `bash` tool also validates the stripped
+command text and executes that exact same text, so the audited string is the
+executed string.
 
 Every tool is best-effort: a missing binary, timeout, OS error or bad argument
 (including an embedded NUL/control byte that exec cannot take) becomes a failed
@@ -363,7 +365,8 @@ class LinuxController:
         )
 
     def _bash_env(self) -> dict[str, str]:
-        """Environment for the `bash` tool only: sanitized PATH, rest ambient.
+        """Environment for the `bash` tool only: sanitized PATH, no
+        code-injection env vars, rest ambient.
 
         The allow-list's non-builtin heads resolve against standard system
         directories, so a planted binary on the inherited PATH cannot run.
@@ -372,6 +375,11 @@ class LinuxController:
         """
         env = dict(os.environ)
         env["PATH"] = SAFE_BASH_PATH
+        # These let ambient environment execute code outside the policy:
+        # BASH_ENV/ENV are sourced by non-interactive shells, CDPATH changes
+        # `cd` resolution, and LD_PRELOAD/LD_AUDIT load code into every child.
+        for name in ("BASH_ENV", "ENV", "CDPATH", "LD_PRELOAD", "LD_AUDIT"):
+            env.pop(name, None)
         return env
 
     # -- gui_click ---------------------------------------------------------

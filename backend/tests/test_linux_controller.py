@@ -563,6 +563,40 @@ def test_bash_ignores_a_planted_binary_on_the_ambient_path(tmp_path, monkeypatch
     assert builtin.stdout == "still-here\n"
 
 
+def test_bash_does_not_source_an_ambient_bash_env(tmp_path, monkeypatch):
+    """BASH_ENV is sourced by non-interactive bash; it must not come along."""
+    inject = tmp_path / "inject.sh"
+    inject.write_text(
+        "echo BASH_ENV-INJECTED\n"
+        "echo BASH_ENV-INJECTED >&2\n"
+    )
+    monkeypatch.setenv("BASH_ENV", str(inject))
+
+    controller = LinuxController()  # real subprocess runner
+
+    result = controller.execute(Step("bash", {"command": "echo ok"}))
+
+    assert "BASH_ENV-INJECTED" not in result.stdout
+    assert "BASH_ENV-INJECTED" not in result.stderr
+    assert result.exit_code == 0
+
+
+def test_bash_env_drops_code_injection_vars_and_keeps_the_rest(monkeypatch):
+    for name in ("BASH_ENV", "ENV", "CDPATH", "LD_PRELOAD", "LD_AUDIT"):
+        monkeypatch.setenv(name, "/tmp/thera-inject")
+    monkeypatch.setenv("HOME", "/home/thera-probe")
+
+    runner = FakeRunner(Completed(returncode=0))
+    LinuxController(runner=runner).execute(Step("bash", {"command": "echo ok"}))
+
+    env = runner.envs[0]
+    assert env is not None
+    for name in ("BASH_ENV", "ENV", "CDPATH", "LD_PRELOAD", "LD_AUDIT"):
+        assert name not in env
+    assert env["HOME"] == "/home/thera-probe"
+    assert env["PATH"] == "/usr/bin:/bin:/usr/local/bin"
+
+
 # --------------------------------------------------------------------------
 # bash audit identity: the checked text is exactly the executed text
 # --------------------------------------------------------------------------
