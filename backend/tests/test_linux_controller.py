@@ -517,6 +517,61 @@ def test_bash_missing_binary_is_reported_as_tool_missing():
 
 
 # --------------------------------------------------------------------------
+# Embedded NUL / control bytes: deny at the policy layer, and never let a
+# driver-level `ValueError` escape `_invoke` into the app path.
+#
+# POSIX exec(2) takes NUL-terminated strings, so an argv entry containing an
+# embedded NUL is unrepresentable and CPython's subprocess raises ValueError
+# before any process starts. The controller must report that, not propagate it.
+# --------------------------------------------------------------------------
+
+
+def test_bash_nul_is_denied_by_policy_before_the_real_runner():
+    controller = LinuxController()  # the real subprocess runner
+
+    result = controller.execute(Step("bash", {"command": "echo hi\x00"}))
+
+    assert result.exit_code == EXIT_DRIVER_ERROR
+    assert result.reason == "denied_by_policy"
+    assert not result.ok
+
+
+def test_xdg_open_nul_is_reported_as_bad_args_by_the_real_runner():
+    controller = LinuxController()  # the real subprocess runner
+
+    result = controller.execute(
+        Step("xdg-open", {"target": "https://example.com\x00x"})
+    )
+
+    assert result.exit_code == EXIT_DRIVER_ERROR
+    assert result.reason == "bad_args"
+    assert not result.ok
+
+
+def test_xdotool_nul_is_reported_as_bad_args_by_the_real_runner():
+    controller = LinuxController()  # the real subprocess runner
+
+    result = controller.execute(
+        Step("xdotool", {"action": "type", "text": "hi\x00there"})
+    )
+
+    assert result.exit_code == EXIT_DRIVER_ERROR
+    assert result.reason == "bad_args"
+    assert not result.ok
+
+
+def test_invalid_runner_arguments_never_escape_the_controller():
+    runner = FakeRunner(ValueError("embedded null byte"))
+    controller = LinuxController(runner=runner)
+
+    result = controller.execute(Step("xdotool", {"action": "key", "key": "Return"}))
+
+    assert result.exit_code == EXIT_DRIVER_ERROR
+    assert result.reason == "bad_args"
+    assert "null" in result.stderr.lower() or "invalid" in result.stderr.lower()
+
+
+# --------------------------------------------------------------------------
 # gui_click: resolver -> screen point -> xdotool
 # --------------------------------------------------------------------------
 
@@ -664,11 +719,18 @@ def test_command_policy_without_check_is_constructor_misuse():
 # --------------------------------------------------------------------------
 
 
-def test_executor_first_dispatch_fires_before_a_gui_click_reaches_the_os():
-    runner = FakeRunner(Completed(returncode=0))
+def test_first_dispatch_is_recorded_before_the_gui_click_reaches_the_os():
+    """The dispatch timestamp must precede the controller's OS call, not just
+    co-exist with it. Both events append to the same list, so a reversed order
+    fails."""
+    order: list[str] = []
+
+    def runner(argv: list[str], timeout: float) -> Completed:
+        order.append("os")
+        return Completed(returncode=0)
+
     resolver = FakeResolver(GroundingResult(found=True, x=7, y=8))
     controller = LinuxController(runner=runner, resolver=resolver)
-    order: list[str] = []
 
     executor = Executor(
         controller, on_first_dispatch=lambda ts: order.append("dispatch")
@@ -677,6 +739,5 @@ def test_executor_first_dispatch_fires_before_a_gui_click_reaches_the_os():
         ActionSequence(steps=[Step("gui_click", {"target": "Save"})])
     )
 
-    assert order == ["dispatch"]
+    assert order == ["dispatch", "os"]
     assert report.succeeded
-    assert runner.calls[0][0] == ["xdotool", "mousemove", "7", "8", "click", "1"]

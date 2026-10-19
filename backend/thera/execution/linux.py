@@ -23,9 +23,10 @@ real desktop or spawn a process. The resolver is typed against the frozen
 `GroundingResolver` Protocol; no concrete grounding module is imported here.
 
 Every tool is best-effort: a missing binary, timeout, OS error or bad argument
-becomes a failed `StepResult` — never an exception escaping into an app path.
-Nothing fabricates success: a tool that is not present reports exit 127 with a
-`tool_missing` reason, and corrupt grounding data claims nothing.
+(including an embedded NUL/control byte that exec cannot take) becomes a failed
+`StepResult` — never an exception escaping into an app path. Nothing fabricates
+success: a tool that is not present reports exit 127 with a `tool_missing`
+reason, and corrupt grounding data claims nothing.
 
 Exit-code conventions:
   * 0   success
@@ -178,6 +179,19 @@ class LinuxController:
                 exit_code=EXIT_DRIVER_ERROR,
                 stderr=f"{argv[0]}: {exc}",
                 reason="os_error",
+            )
+        except ValueError as exc:
+            # POSIX exec(2) takes NUL-terminated strings, so an argv entry with
+            # an embedded NUL is unrepresentable; CPython's subprocess raises
+            # ValueError before starting a process. The bash policy denies
+            # control characters earlier, but every tool goes through here, so
+            # this is the belt-and-braces guard that keeps the exception out of
+            # the app path (Executor/Pipeline).
+            return StepResult(
+                step=step,
+                exit_code=EXIT_DRIVER_ERROR,
+                stderr=f"{argv[0]}: invalid subprocess arguments: {exc}",
+                reason="bad_args",
             )
 
         return StepResult(

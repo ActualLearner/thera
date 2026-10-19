@@ -34,10 +34,30 @@ def test_allowlisted_command_is_allowed():
     assert policy.check("echo hello") is None
 
 
-def test_absolute_path_resolves_to_basename_before_the_allowlist():
+def test_path_qualified_command_word_is_denied():
+    """A leading path is an identity change, not a synonym for the bare name.
+
+    `os.path.basename` used to make `/tmp/probe/echo` pass as `echo`; the
+    command word must be a bare allow-list token.
+    """
     policy = CommandPolicy()
 
-    assert policy.check("/bin/echo hello") is None
+    assert policy.check("/bin/echo hello") is not None
+    assert policy.check("/tmp/thera-probe/echo hi") is not None
+    assert policy.check("thera-probe/echo hi") is not None
+
+
+def test_assignment_shaped_argument_after_the_head_is_a_plain_argument():
+    """Only words *before* the command word are assignments to bash.
+
+    `echo A=1` prints `A=1`; it does not run `A=1`. Pinning this shows the
+    grammar is "bare allowed head, then plain args" rather than "deny `=`".
+    """
+    policy = CommandPolicy()
+
+    assert policy.check("echo FOO=bar") is None
+    assert policy.check("ls -la /tmp") is None
+    assert policy.check("printf %s one two three") is None
 
 
 def test_denied_command_returns_an_actionable_reason():
@@ -95,6 +115,68 @@ def test_unbalanced_quotes_are_denied():
 
     assert denial is not None
     assert "quot" in denial.lower()
+
+
+# --------------------------------------------------------------------------
+# Assignment prefixes: `bash -c` treats NAME=value before the command word as
+# an assignment and runs the *next* word. The policy therefore only recognises
+# a bare allowed head; any assignment in head position is denied.
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "X=/bin/echo id",
+        "A=/echo rm -rf /",
+        "PATH=/usr/bin/date date",
+        '"X"=/bin/echo id',
+        "X=1 Y=2 echo hi",
+        "X=1 echo hi",
+        "LD_PRELOAD=/tmp/evil.so echo hi",
+    ],
+)
+def test_leading_assignment_prefixes_are_denied(command):
+    policy = CommandPolicy()
+
+    denial = policy.check(command)
+
+    assert denial is not None
+
+
+def test_assignment_denial_says_the_command_word_is_not_bare():
+    policy = CommandPolicy()
+
+    denial = policy.check("X=/bin/echo id")
+
+    assert denial is not None
+    assert "bare" in denial.lower() or "assignment" in denial.lower()
+
+
+# --------------------------------------------------------------------------
+# Control characters: an embedded NUL cannot be passed to exec(2), and other
+# non-printable bytes have no place in a single-command policy.
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo hi\x00",
+        "echo\x00hi",
+        "echo hi\x01",
+        "echo hi\x1b[31m",
+        "echo hi\x7f",
+        "echo\thi",
+    ],
+)
+def test_control_characters_are_denied(command):
+    policy = CommandPolicy()
+
+    denial = policy.check(command)
+
+    assert denial is not None
+    assert "control" in denial.lower() or "printable" in denial.lower()
 
 
 # --------------------------------------------------------------------------
