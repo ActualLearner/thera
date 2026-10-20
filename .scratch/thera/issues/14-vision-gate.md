@@ -1,9 +1,10 @@
 # 14: Vision gate + screenshot tool
 
-**Status:** done (branch `feat/ticket-14-vision-gate`) — pytest 764 · node 55 ·
-contracts 0 lines. Hermetic decision/tool seams + HUD render surface;
-**real screen capture unverified** (no display session) and the tool is not
-wired into a Tier-2 controller (Tier 2 is milestone 2).
+**Status:** done (branch `feat/ticket-14-vision-gate`) — pytest **801** at the
+merged tip (764 before absorbing ticket-11; 34 backend + 13 HUD tests added
+here) · node 55 · contracts 0 lines. Hermetic decision/tool seams + HUD render
+surface; **real screen capture unverified** (no display session) and the tool
+is not wired into a Tier-2 controller (Tier 2 is milestone 2).
 **Blocked by:** 06, 08
 
 **What to build:**
