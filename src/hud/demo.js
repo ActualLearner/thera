@@ -18,15 +18,42 @@
  * @property {number} [step_total]
  * @property {string} [detail]
  * @property {string[]} [queue]   Deferred Queue snapshot (provisional frame)
+ * @property {object} [chat]      One chat/audit record (ticket 15 frame)
  * @property {number} delayMs  How long to wait before emitting, for replay.
  */
+
+const DEMO_TS = Date.now() / 1000;
 
 /** @type {CannedEvent[]} */
 export const DEMO_EVENTS = [
   {
+    delayMs: 0,
+    chat: {
+      id: 'demo-1',
+      timestamp: DEMO_TS,
+      kind: 'transcript',
+      text: 'open Chrome to YouTube and play my channel',
+    },
+  },
+  {
     delayMs: 400,
     state: 'listening',
     transcript: 'open Chrome to YouTube and play my channel',
+  },
+  {
+    delayMs: 0,
+    chat: {
+      id: 'demo-2',
+      timestamp: DEMO_TS + 0.1,
+      kind: 'plan',
+      rationale: 'Open the browser, then play the channel; retry with the app if the CLI is missing.',
+      confidence: 0.91,
+      steps: [
+        { tool: 'xdg-open', args: { target: 'https://youtube.com/@mychannel' } },
+        { tool: 'bash', args: { command: 'spotify' } },
+        { tool: 'bash', args: { command: 'flatpak run com.spotify.Client' } },
+      ],
+    },
   },
   {
     delayMs: 600,
@@ -36,11 +63,43 @@ export const DEMO_EVENTS = [
     detail: 'xdg-open https://youtube.com/@mychannel',
   },
   {
+    delayMs: 0,
+    chat: {
+      id: 'demo-3',
+      timestamp: DEMO_TS + 0.2,
+      kind: 'action',
+      step_index: 1,
+      step_total: 3,
+      step: { tool: 'xdg-open', args: { target: 'https://youtube.com/@mychannel' } },
+      ok: true,
+      exit_code: 0,
+      stdout: '',
+      stderr: '',
+      reason: null,
+    },
+  },
+  {
     delayMs: 700,
     state: 'executing',
     step_index: 2,
     step_total: 3,
     detail: 'bash spotify',
+  },
+  {
+    delayMs: 0,
+    chat: {
+      id: 'demo-4',
+      timestamp: DEMO_TS + 0.3,
+      kind: 'action',
+      step_index: 2,
+      step_total: 3,
+      step: { tool: 'bash', args: { command: 'spotify' } },
+      ok: false,
+      exit_code: 127,
+      stdout: '',
+      stderr: 'spotify: command not found',
+      reason: null,
+    },
   },
   {
     delayMs: 200,
@@ -59,6 +118,22 @@ export const DEMO_EVENTS = [
     detail: 'bash flatpak run com.spotify.Client',
   },
   {
+    delayMs: 0,
+    chat: {
+      id: 'demo-5',
+      timestamp: DEMO_TS + 0.4,
+      kind: 'action',
+      step_index: 3,
+      step_total: 3,
+      step: { tool: 'bash', args: { command: 'flatpak run com.spotify.Client' } },
+      ok: true,
+      exit_code: 0,
+      stdout: '',
+      stderr: '',
+      reason: null,
+    },
+  },
+  {
     delayMs: 200,
     queue: [
       { id: 'b1', goal: "when you're done, open Gmail" },
@@ -69,6 +144,16 @@ export const DEMO_EVENTS = [
     delayMs: 700,
     state: 'done',
     detail: 'All steps completed',
+  },
+  {
+    delayMs: 0,
+    chat: {
+      id: 'demo-6',
+      timestamp: DEMO_TS + 0.5,
+      kind: 'verdict',
+      succeeded: true,
+      detail: null,
+    },
   },
 ];
 
