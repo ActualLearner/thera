@@ -17,8 +17,10 @@ from thera.chatlog import (
     VerdictRecord,
 )
 from thera.contracts import ActionSequence, Step, StepResult
+from thera.execution.abort import AbortToken
 from thera.execution.executor import Executor
 from thera.execution.pipeline import Pipeline
+from thera.interrupts.barge_in import Abort
 
 
 class FakeSTT:
@@ -48,6 +50,34 @@ class StubPlanner:
 class FailingPlanner:
     def plan(self, transcript: str, pc_profile: dict | None = None) -> ActionSequence:
         raise RuntimeError("classifier down")
+
+
+class AbortingController:
+    """Completes the dispatched step, then trips the shared abort latch."""
+
+    def __init__(self, token: AbortToken) -> None:
+        self._token = token
+
+    def execute(self, step: Step) -> StepResult:
+        self._token.request()
+        return StepResult(step=step, exit_code=0)
+
+
+class StubBargeIn:
+    """Minimal barge-in lifecycle: every execution reports one Abort."""
+
+    def __init__(self, token: AbortToken, decision: Abort) -> None:
+        self.abort_token = token
+        self._decision = decision
+
+    def observe(self, transcript: str):  # pragma: no cover - not driven here
+        raise AssertionError("no barge-in utterance in this test")
+
+    def execution_started(self) -> None:
+        self.abort_token.reset()
+
+    def execution_completed(self) -> Abort:
+        return self._decision
 
 
 class RecordingController:
@@ -242,6 +272,38 @@ def test_an_empty_sequence_still_records_the_plan_and_a_verdict():
         RecordKind.VERDICT,
     ]
     assert log.records[-1].succeeded is True
+
+
+def test_an_aborted_turn_records_its_completed_action_and_a_false_verdict():
+    step = Step("bash", {"cmd": "sleep 10"})
+    token = AbortToken()
+    log = ChatLog()
+    pipeline = Pipeline(
+        stt=FakeSTT("run the long thing"),
+        planner=StubPlanner(
+            ActionSequence(steps=[step, Step("bash", {"cmd": "echo never"})])
+        ),
+        executor=Executor(AbortingController(token), abort_token=token),
+        chat=log,
+        barge_in=StubBargeIn(token, Abort("stop")),
+    )
+
+    result = pipeline.handle_utterance(b"pcm")
+
+    assert result.succeeded is False
+    assert _kinds(log) == [
+        RecordKind.TRANSCRIPT,
+        RecordKind.PLAN,
+        RecordKind.ACTION,
+        RecordKind.VERDICT,
+    ]
+    action = log.records[-2]
+    assert isinstance(action, ActionRecord)
+    assert action.step == step
+    verdict = log.records[-1]
+    assert isinstance(verdict, VerdictRecord)
+    assert verdict.succeeded is False
+    assert verdict.detail == "aborted by user"
 
 
 def test_audio_source_failure_records_a_verdict_without_a_transcript():
