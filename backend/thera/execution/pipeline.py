@@ -38,6 +38,13 @@ window-bearing steps are handed to it after the confidence gate and before
 dispatch. `observe_sequence` only *schedules* CDP/AX warming (the work runs on
 the service's spawn seam), so it never delays or fails the action path; a warm
 failure is recorded by the service, not surfaced here.
+
+Deferred Queue (ticket 11): when a `DeferredQueue` is injected, the same
+execution bracket also arms the queue. A goal enqueued during the sequence is
+invoked FIFO after the sequence (including aborts/steers) finishes; drained
+results ride along in `PipelineResult.drained`, with their own HUD events and
+latency records. A goal that fails planning does not wedge the queue — the
+next pending goal still runs.
 """
 
 from __future__ import annotations
@@ -58,6 +65,7 @@ from thera.execution.executor import ExecutionReport, Executor
 from thera.grounding.warm import WarmSink
 from thera.interrupts.barge_in import Abort, BargeInController, InterruptDecision, Steer
 from thera.latency import LatencyBreakdown, LogRecord, emit_latency
+from thera.queue.deferred import DeferredQueue, Dequeued, NothingQueued
 
 
 class _STT(Protocol):
@@ -87,6 +95,9 @@ class PipelineResult:
     #: Enqueue/ignore decisions are not terminal and are reported through the
     #: barge-in controller's queue seam/telemetry instead.
     interrupt: InterruptDecision | None = None
+    #: Goals auto-invoked after this turn from the ticket-11 Deferred Queue,
+    #: in FIFO order. Empty when no queue is attached or nothing was queued.
+    drained: tuple["PipelineResult", ...] = ()
 
 
 @dataclass(frozen=True)
@@ -115,7 +126,7 @@ DEFAULT_MIN_CONFIDENCE = 0.70
 
 
 class Pipeline:
-    """The thinnest end-to-end path: one utterance, one sequence, one report."""
+    """The thinnest end-to-end path: one utterance, its sequence(s), one report."""
 
     def __init__(
         self,
@@ -130,6 +141,7 @@ class Pipeline:
         barge_in: BargeInController | None = None,
         warm: WarmSink | None = None,
         chat: ChatLog | None = None,
+        deferred_queue: DeferredQueue | None = None,
     ) -> None:
         if endpointing is not None and not callable(getattr(endpointing, "run", None)):
             raise ValueError(
@@ -141,6 +153,14 @@ class Pipeline:
                 "warm must provide observe_sequence(sequence), "
                 f"got {type(warm).__name__}"
             )
+        if deferred_queue is not None:
+            for method in ("sequence_started", "sequence_finished", "take_pending"):
+                if not callable(getattr(deferred_queue, method, None)):
+                    raise ValueError(
+                        "deferred_queue must provide "
+                        "sequence_started/sequence_finished/take_pending; "
+                        f"{type(deferred_queue).__name__} has no {method}"
+                    )
         if barge_in is not None:
             if not callable(getattr(barge_in, "observe", None)):
                 raise ValueError(
@@ -160,6 +180,7 @@ class Pipeline:
         self._pc_profile = pc_profile
         self._min_confidence = min_confidence
         self._barge_in = barge_in
+        self._deferred_queue = deferred_queue
         # VAD-floor-only by default: conservative and classifier-free. Inject a
         # controller with a classifier to enable the early-fire accelerator.
         self._endpointing = (
@@ -252,18 +273,20 @@ class Pipeline:
             # No escalation in ticket 1: report and stop.
             self._emit(HudEvent(state=HudState.STOPPED, detail=str(exc)))
             self._record_verdict(False, str(exc))
-            return PipelineResult(
-                transcript="",
-                sequence=ActionSequence(steps=[]),
-                results=[],
-                succeeded=False,
-                latency=LatencyBreakdown(
-                    stt_ms=stt_ms,
-                    planning_ms=0.0,
-                    first_action_ms=None,
-                    total_ms=(time.perf_counter() - request_start) * 1000.0,
-                ),
-                error=str(exc),
+            return self._drain(
+                PipelineResult(
+                    transcript="",
+                    sequence=ActionSequence(steps=[]),
+                    results=[],
+                    succeeded=False,
+                    latency=LatencyBreakdown(
+                        stt_ms=stt_ms,
+                        planning_ms=0.0,
+                        first_action_ms=None,
+                        total_ms=(time.perf_counter() - request_start) * 1000.0,
+                    ),
+                    error=str(exc),
+                )
             )
         stt_ms = (time.perf_counter() - stt_start) * 1000.0
         self._emit_latency("stt", stt_ms)
@@ -275,20 +298,89 @@ class Pipeline:
             detail = "no committed transcript — nothing to plan"
             self._emit(HudEvent(state=HudState.STOPPED, detail=detail))
             self._record_verdict(False, detail)
-            return PipelineResult(
-                transcript=transcript,
-                sequence=ActionSequence(steps=[]),
-                results=[],
-                succeeded=False,
-                latency=LatencyBreakdown(
-                    stt_ms=stt_ms,
-                    planning_ms=0.0,
-                    first_action_ms=None,
-                    total_ms=(time.perf_counter() - request_start) * 1000.0,
-                ),
-                error=detail,
+            return self._drain(
+                PipelineResult(
+                    transcript=transcript,
+                    sequence=ActionSequence(steps=[]),
+                    results=[],
+                    succeeded=False,
+                    latency=LatencyBreakdown(
+                        stt_ms=stt_ms,
+                        planning_ms=0.0,
+                        first_action_ms=None,
+                        total_ms=(time.perf_counter() - request_start) * 1000.0,
+                    ),
+                    error=detail,
+                )
             )
 
+        return self._drain(
+            self._run_transcript(transcript, request_start, stt_ms)
+        )
+
+    def handle_transcript(self, transcript: str) -> PipelineResult:
+        """Invoke a goal that already exists as text (queued drain / typed input).
+
+        Queued goals arrive as transcripts, not audio, so this is the entry
+        point the Deferred Queue drain uses. It shares the whole plan/execute
+        path and HUD events with :meth:`handle_utterance`; only STT is skipped
+        (its latency is reported as zero).
+        """
+        request_start = time.perf_counter()
+        text = transcript if isinstance(transcript, str) else ""
+        if not text.strip():
+            detail = "no committed transcript — nothing to plan"
+            self._emit(HudEvent(state=HudState.STOPPED, detail=detail))
+            return self._drain(
+                PipelineResult(
+                    transcript=text,
+                    sequence=ActionSequence(steps=[]),
+                    results=[],
+                    succeeded=False,
+                    latency=LatencyBreakdown(
+                        stt_ms=0.0,
+                        planning_ms=0.0,
+                        first_action_ms=None,
+                        total_ms=(time.perf_counter() - request_start) * 1000.0,
+                    ),
+                    error=detail,
+                )
+            )
+        return self._drain(self._run_transcript(text, request_start, 0.0))
+
+    def _drain(self, primary: PipelineResult) -> PipelineResult:
+        """Invoke queued goals FIFO after ``primary``; side effects applied here.
+
+        The pure transition already removed each goal before we run it, so a
+        goal that fails planning (and therefore never starts an execution)
+        cannot wedge the queue: the loop keeps taking the next pending item.
+        A new barge-in enqueue during a drained goal is picked up by the same
+        loop.
+        """
+        if self._deferred_queue is None:
+            return primary
+
+        follow_ups: list[PipelineResult] = []
+        while True:
+            outcome = self._deferred_queue.take_pending()
+            match outcome:
+                case Dequeued(item=item):
+                    follow_ups.append(
+                        self._run_transcript(item.goal, time.perf_counter(), 0.0)
+                    )
+                case NothingQueued():
+                    break
+                case _ as unreachable:
+                    assert_never(unreachable)
+
+        if not follow_ups:
+            return primary
+        return replace(primary, drained=tuple(follow_ups))
+
+    def _run_transcript(
+        self, transcript: str, request_start: float, stt_ms: float
+    ) -> PipelineResult:
+        """The plan/execute/report body shared by voice, text, and drains."""
         outcome = self._run_turn(transcript, request_start)
         results = list(outcome.results)
         planning_ms = outcome.planning_ms
@@ -453,7 +545,7 @@ class Pipeline:
     def _execute_sequence(
         self, sequence: ActionSequence, request_start: float
     ) -> tuple[ExecutionReport, float | None, InterruptDecision | None]:
-        """Execute one sequence, bracketed by the barge-in lifecycle."""
+        """Execute one sequence, bracketed by the barge-in and queue lifecycles."""
         # `first_action` measures from request start to first dispatch, so it
         # captures the whole pre-action budget (STT + planning + overhead).
         first_action_box: list[float] = []
@@ -473,20 +565,30 @@ class Pipeline:
             )
 
         barge_in_started = self._barge_in is not None
+        queue_started = self._deferred_queue is not None
+
+        # The Deferred Queue's Executing mode spans exactly the ActionSequence,
+        # so barge-in Enqueues land while it is armed and drain after it ends.
+        if queue_started:
+            self._deferred_queue.sequence_started()
         if self._barge_in is not None:
             self._barge_in.execution_started()
 
         try:
-            with self._executor.hooks(
-                on_first_dispatch=_on_first_dispatch, on_step=_on_step
-            ):
-                report = self._executor.run_with_report(sequence)
+            try:
+                with self._executor.hooks(
+                    on_first_dispatch=_on_first_dispatch, on_step=_on_step
+                ):
+                    report = self._executor.run_with_report(sequence)
+            finally:
+                # Never leave the interrupt FSM armed after a run, even if a
+                # controller ever raises.
+                interrupted = (
+                    self._barge_in.execution_completed() if barge_in_started else None
+                )
         finally:
-            # Never leave the interrupt FSM armed after a run, even if a
-            # controller ever raises.
-            interrupted = (
-                self._barge_in.execution_completed() if barge_in_started else None
-            )
+            if queue_started:
+                self._deferred_queue.sequence_finished()
 
         # Every completed step becomes an addressable action record. The turn
         # verdict is recorded by `_run_turn`, which alone knows whether this
