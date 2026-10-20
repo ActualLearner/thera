@@ -57,8 +57,8 @@
 
 **Verification at this tip**
 
-- `pytest`: **785 passed** (integration baseline 709; +76 new).
-- `node --test`: **29 passed**.
+- `pytest`: **806 passed** (merged integration tip 730; +76 new).
+- `node --test`: **42 passed** (merged integration tip).
 - `git diff integration/milestone-1 -- backend/thera/contracts.py`: **0 lines**.
 - New tests are hermetic (A2): fake warmer/spawner/session for warm, fake
   opener/connection for the pool, fake `python-xlib` namespace + in-process
@@ -90,11 +90,14 @@
 
 ## Conflicts / in-flight notes
 
-- This branch touches `pipeline.py` only additively (new optional `warm`
-  parameter + one pre-dispatch call) and `linux.py` additively (new optional
-  `x11` parameter + command construction around the existing argv). Tickets
-  11 (deferred queue) and 15 (chat log) also edit `pipeline.py`/HUD surfaces;
-  expect small merge conflicts in those files, none in `contracts.py`.
-- Ticket 15's branch changes HUD/chat only in intent; ticket 11 touches HUD
-  queue panels. Neither should touch the new `grounding/warm.py` or
-  `execution/x11*.py` files.
+- Ticket 15 landed on `integration/milestone-1` before this branch merged it.
+  The only conflict was `pipeline.py`'s constructor: both tickets added an
+  optional parameter (`chat: ChatLog`, `warm: WarmSink`). Resolved by keeping
+  both; the pre-dispatch warm hunk auto-merged after the confidence gate and
+  before `_execute_sequence`. No contract change.
+- This branch also touches `linux.py` additively (new optional `x11` parameter
+  + command construction around the existing argv). Ticket 11 (deferred queue)
+  still edits `pipeline.py`/HUD surfaces; expect a small `pipeline.py` conflict
+  there, none in `contracts.py`.
+- Ticket 15's HUD/chat work and ticket 11's HUD queue panels do not touch the
+  new `grounding/warm.py` or `execution/x11*.py` files.

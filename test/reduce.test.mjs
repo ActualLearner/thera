@@ -162,7 +162,7 @@ test('statusLine shows step progress only when both counters are present', () =>
 
 test('the demo script reduces to the expected story end state', () => {
   const clock = fixedClock();
-  const hudEvents = DEMO_EVENTS.filter((e) => !e.queue);
+  const hudEvents = DEMO_EVENTS.filter((e) => !e.queue && !e.chat);
   const v = reduceAll(initialView(), hudEvents, clock);
   assert.equal(v.state, HudStates.DONE);
   assert.equal(v.stepIndex, null, 'done clears the step counter');
@@ -173,11 +173,12 @@ test('the demo script reduces to the expected story end state', () => {
   );
 });
 
-test('every demo event is a well-formed HudEvent or queue snapshot', () => {
+test('every demo event is a well-formed HudEvent, queue snapshot or chat record', () => {
   for (const ev of DEMO_EVENTS) {
     const { delayMs, ...raw } = ev;
     assert.ok(Number.isFinite(delayMs) && delayMs >= 0, 'delayMs is a non-negative number');
     if (raw.queue) continue; // queue frame: routed to queue.js, not reduce.js
+    if (raw.chat) continue; // chat record: validated in chat.test.mjs
     assert.doesNotThrow(() => normalizeEvent(raw), `bad demo event: ${JSON.stringify(raw)}`);
   }
 });
