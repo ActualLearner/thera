@@ -8,6 +8,12 @@ scope), so a failure is reported to the caller and to an optional
 
 The Executor does not import any concrete OSController; it depends only on the
 `OSController` Protocol from contracts.py.
+
+Ticket 10 adds the abort half of barge-in: an injected `AbortToken` is checked
+before each step and again after the controller returns, so a killed step stops
+the sequence without being reported as a Tier-2 failure. The token's kill
+callback is the process-level seam (`LinuxController.kill_current_step` is the
+real Linux path); tests inject a recording callback.
 """
 
 from __future__ import annotations
@@ -18,6 +24,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from thera.contracts import ActionSequence, OSController, Step, StepResult
+from thera.execution.abort import AbortToken
 
 
 @dataclass(frozen=True)
@@ -26,12 +33,17 @@ class ExecutionReport:
 
     `failed_step` is the step that stopped the sequence, or None when the whole
     sequence ran clean. Tier 2 will consume this; ticket 1 only reports it.
+
+    `aborted` is True when a barge-in abort stopped the sequence (ticket 10).
+    An abort is user intent, not a failure: it never sets `failed_step` and
+    never fires the Tier-2 escalation hook.
     """
 
     results: list[StepResult]
     succeeded: bool
     failed_step: Step | None
     total_ms: float
+    aborted: bool = False
 
 
 #: Fires before each step reaches the controller: (index, step, timestamp).
@@ -52,6 +64,13 @@ class Executor:
     is the subset that fires only for index 0 — that instant is the
     "first-action dispatch" measurement in the latency budget. `on_escalation`
     is the failure seam: it fires once for the step that stops the sequence.
+
+    `abort_token` (ticket 10) is the barge-in latch shared with
+    `BargeInController`. It is checked before each step and again after the
+    controller returns: a step killed by the barge-in path is not escalated,
+    and no later step runs. The caller owns `reset()` — the pipeline resets it
+    when a new execution starts — so an abort that lands between start and the
+    first dispatch is not lost.
     """
 
     def __init__(
@@ -60,11 +79,18 @@ class Executor:
         on_first_dispatch: Callable[[float], None] | None = None,
         on_step: StepHook | None = None,
         on_escalation: EscalationHook | None = None,
+        abort_token: AbortToken | None = None,
     ) -> None:
         self._controller = controller
         self._on_first_dispatch = on_first_dispatch
         self._on_step = on_step
         self._on_escalation = on_escalation
+        self._abort_token = abort_token
+
+    @property
+    def abort_token(self) -> AbortToken | None:
+        """The latch this executor observes, if barge-in is wired."""
+        return self._abort_token
 
     def run(self, sequence: ActionSequence) -> list[StepResult]:
         """Execute steps in order; stop at the first failure."""
@@ -117,9 +143,14 @@ class Executor:
     def run_with_report(self, sequence: ActionSequence) -> ExecutionReport:
         results: list[StepResult] = []
         failed_step: Step | None = None
+        aborted = False
         started = time.perf_counter()
 
         for index, step in enumerate(sequence.steps):
+            if self._abort_requested():
+                aborted = True
+                break
+
             timestamp = time.perf_counter()
             if self._on_step is not None:
                 self._on_step(index, step, timestamp)
@@ -128,6 +159,13 @@ class Executor:
 
             result = self._controller.execute(step)
             results.append(result)
+
+            # The kill path may have stopped this step mid-execution. Abort
+            # wins over a killed step's non-zero exit: user intent is not a
+            # Tier-2 failure, so the escalation hook stays silent.
+            if self._abort_requested():
+                aborted = True
+                break
 
             if not result.ok:
                 failed_step = step
@@ -141,7 +179,11 @@ class Executor:
         total_ms = (time.perf_counter() - started) * 1000.0
         return ExecutionReport(
             results=results,
-            succeeded=failed_step is None,
+            succeeded=failed_step is None and not aborted,
             failed_step=failed_step,
             total_ms=total_ms,
+            aborted=aborted,
         )
+
+    def _abort_requested(self) -> bool:
+        return self._abort_token is not None and self._abort_token.requested

@@ -22,6 +22,11 @@ The resolver and the subprocess runner are injected, so tests never touch a
 real desktop or spawn a process. The resolver is typed against the frozen
 `GroundingResolver` Protocol; no concrete grounding module is imported here.
 
+The default runner is `PopenRunner`, which keeps a handle on the live process
+so `kill_current_step()` can terminate an in-flight step for a ticket-10
+barge-in abort. The executor observes the abort latch; this controller owns the
+process half. Injected runners without a `kill` method honestly report False.
+
 The `bash` tool runs with a bash-only environment whose `PATH` is fixed to
 `/usr/bin:/bin:/usr/local/bin`: the allow-list is interpreted against those
 standard directories, so a planted binary earlier on the ambient `PATH` cannot
@@ -47,12 +52,16 @@ Exit-code conventions:
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
+import threading
 from typing import Any, Callable, Protocol
 
 from thera.contracts import GroundingResolver, Step, StepResult
 from thera.execution.policy import CommandPolicy
+
+logger = logging.getLogger(__name__)
 
 #: Default wall-clock budget for a single primitive.
 DEFAULT_TIMEOUT_S = 10.0
@@ -81,17 +90,72 @@ class _Completed(Protocol):
 Runner = Callable[[list[str], float, dict[str, str] | None], _Completed]
 
 
-def _subprocess_runner(
-    argv: list[str], timeout: float, env: dict[str, str] | None = None
-) -> _Completed:
-    return subprocess.run(
-        argv,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-        env=env,
-    )
+class _Process(Protocol):
+    """The Popen surface `PopenRunner` uses (injectable for tests)."""
+
+    returncode: int
+
+    def communicate(self, timeout: float | None = None) -> tuple[str, str]: ...
+
+    def kill(self) -> None: ...
+
+    def poll(self) -> int | None: ...
+
+
+class PopenRunner:
+    """Real subprocess runner with an in-flight kill seam (ticket 10).
+
+    The previous `subprocess.run` call had no handle, so a barge-in abort could
+    only stop the *next* step. This runner keeps the live `Popen` under a lock;
+    `kill()` terminates it, which unblocks `communicate()` immediately. The
+    spawn function is injected so the kill path is tested without spawning a
+    process (A2).
+
+    `kill()` terminates the direct child only (same as the timeout path); it
+    does not create or kill a process group, so a `bash -c` that has already
+    forked a grandchild can outlive the abort. Process-group cleanup is a
+    desktop-session follow-up, not claimed here.
+    """
+
+    def __init__(self, spawn: Callable[..., _Process] | None = None) -> None:
+        self._spawn = spawn if spawn is not None else subprocess.Popen
+        self._lock = threading.Lock()
+        self._current: _Process | None = None
+
+    def __call__(
+        self, argv: list[str], timeout: float, env: dict[str, str] | None = None
+    ) -> _Completed:
+        process = self._spawn(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+        with self._lock:
+            self._current = process
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise
+        finally:
+            with self._lock:
+                self._current = None
+
+        return subprocess.CompletedProcess(
+            argv, process.returncode, stdout or "", stderr or ""
+        )
+
+    def kill(self) -> bool:
+        """Kill the live process; return False when nothing was running."""
+        with self._lock:
+            process = self._current
+        if process is None or process.poll() is not None:
+            return False
+        process.kill()
+        return True
 
 
 def _is_int(value: Any) -> bool:
@@ -143,7 +207,7 @@ class LinuxController:
                 "command_policy must provide a callable check(command) method"
             )
 
-        self._runner: Runner = runner or _subprocess_runner
+        self._runner: Runner = runner if runner is not None else PopenRunner()
         self.timeout = timeout
         self._xdg_open_binary = xdg_open_binary
         self._xdotool_binary = xdotool_binary
@@ -171,6 +235,23 @@ class LinuxController:
             stderr=f"tool {step.tool!r} is not implemented in LinuxController",
             reason="unsupported_tool",
         )
+
+    def kill_current_step(self) -> bool:
+        """Kill the in-flight subprocess, if the runner can kill.
+
+        This is the process half of the ticket-10 abort path; the Executor's
+        abort latch is the sequence half. An injected runner without `kill`
+        (the test doubles) honestly reports False. A kill failure is an OS
+        failure and degrades to False rather than escaping into the app path.
+        """
+        kill = getattr(self._runner, "kill", None)
+        if not callable(kill):
+            return False
+        try:
+            return bool(kill())
+        except Exception as exc:  # OS failure: report, never raise
+            logger.warning("linux: failed to kill the in-flight step: %s", exc)
+            return False
 
     # -- process plumbing --------------------------------------------------
 

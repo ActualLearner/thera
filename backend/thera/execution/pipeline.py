@@ -20,13 +20,20 @@ it is unchanged, so no existing flow breaks. The current non-streaming Parakeet
 seam yields no partials, so `handle_audio_source` exercises the VAD floor; the
 classifier accelerator is wired at the `EndpointingController` seam and tested
 there until streaming STT feeds it partials.
+
+Barge-in (ticket 10): when a `BargeInController` is injected, each execution is
+bracketed by its lifecycle. An `Abort` kills the current step and stops the
+sequence with partial results intact (no undo); a `Steer` does the same and
+then replans from the barge-in transcript on this thread. `Enqueue` and
+`Ignore` never interrupt. The audio/STT side calls `barge_in.observe(text)`;
+this module owns the synchronous replan and HUD events.
 """
 
 from __future__ import annotations
 
 import time
 from dataclasses import dataclass, replace
-from typing import Callable, Protocol
+from typing import Callable, Protocol, assert_never
 
 from thera.audio.endpointing import (
     EndpointDecision,
@@ -35,7 +42,8 @@ from thera.audio.endpointing import (
     EndpointingController,
 )
 from thera.contracts import ActionSequence, HudEvent, HudState, StepResult
-from thera.execution.executor import Executor
+from thera.execution.executor import ExecutionReport, Executor
+from thera.interrupts.barge_in import Abort, BargeInController, InterruptDecision, Steer
 from thera.latency import LatencyBreakdown, LogRecord, emit_latency
 
 
@@ -62,6 +70,29 @@ class PipelineResult:
     #: Set only when the turn arrived through `handle_audio_source`. `None`
     #: means a manual/push-to-talk-release utterance (no endpointing decision).
     endpoint: EndpointDecision | None = None
+    #: The abort/steer decision that changed this turn (ticket 10), or None.
+    #: Enqueue/ignore decisions are not terminal and are reported through the
+    #: barge-in controller's queue seam/telemetry instead.
+    interrupt: InterruptDecision | None = None
+
+
+@dataclass(frozen=True)
+class _TurnOutcome:
+    """One plan -> execute pass. A steer starts another pass."""
+
+    sequence: ActionSequence
+    results: list[StepResult]
+    succeeded: bool
+    error: str | None
+    planning_ms: float
+    first_action_ms: float | None
+    interrupt: InterruptDecision | None
+    aborted: bool
+
+
+#: Safety cap: a classifier stuck on `steer` must not replan forever. Five
+#: replans is far beyond any real mid-flight correction chain.
+MAX_STEER_REPLANS = 5
 
 
 #: Below this sequence confidence the pipeline does not dispatch. Provisional
@@ -83,12 +114,24 @@ class Pipeline:
         pc_profile: dict | None = None,
         min_confidence: float = DEFAULT_MIN_CONFIDENCE,
         endpointing: EndpointingController | None = None,
+        barge_in: BargeInController | None = None,
     ) -> None:
         if endpointing is not None and not callable(getattr(endpointing, "run", None)):
             raise ValueError(
                 "endpointing must provide run(source), "
                 f"got {type(endpointing).__name__}"
             )
+        if barge_in is not None:
+            if not callable(getattr(barge_in, "observe", None)):
+                raise ValueError(
+                    "barge_in must provide observe(transcript), "
+                    f"got {type(barge_in).__name__}"
+                )
+            if getattr(executor, "abort_token", None) is not barge_in.abort_token:
+                raise ValueError(
+                    "barge_in requires the executor to share its abort latch: "
+                    "Executor(controller, abort_token=barge_in.abort_token)"
+                )
         self._stt = stt
         self._planner = planner
         self._executor = executor
@@ -96,6 +139,7 @@ class Pipeline:
         self._log = log
         self._pc_profile = pc_profile
         self._min_confidence = min_confidence
+        self._barge_in = barge_in
         # VAD-floor-only by default: conservative and classifier-free. Inject a
         # controller with a classifier to enable the early-fire accelerator.
         self._endpointing = (
@@ -217,6 +261,64 @@ class Pipeline:
                 error=detail,
             )
 
+        outcome = self._run_turn(transcript, request_start)
+        results = list(outcome.results)
+        planning_ms = outcome.planning_ms
+        first_action_ms = outcome.first_action_ms
+        interrupt = outcome.interrupt
+        steers = 0
+
+        # A steer stops the old sequence and replans from the new transcript.
+        # Each pass re-arms the barge-in lifecycle, so a second steer during
+        # the replan is handled the same way (bounded to avoid livelock).
+        while outcome.aborted and isinstance(outcome.interrupt, Steer):
+            if steers >= MAX_STEER_REPLANS:
+                break
+            steers += 1
+            next_outcome = self._run_turn(outcome.interrupt.transcript, request_start)
+            results.extend(next_outcome.results)
+            planning_ms += next_outcome.planning_ms
+            if first_action_ms is None:
+                first_action_ms = next_outcome.first_action_ms
+            if next_outcome.interrupt is not None:
+                interrupt = next_outcome.interrupt
+            outcome = next_outcome
+
+        total_ms = (time.perf_counter() - request_start) * 1000.0
+
+        # No dispatch (empty sequence) = no first-action measurement; report
+        # it as missing rather than fabricating a duration.
+        if first_action_ms is not None:
+            self._emit_latency("first_action", first_action_ms)
+        self._emit_latency("total", total_ms, succeeded=outcome.succeeded)
+
+        error = outcome.error
+        if (
+            outcome.aborted
+            and isinstance(outcome.interrupt, Steer)
+            and steers >= MAX_STEER_REPLANS
+        ):
+            error = f"steer limit ({MAX_STEER_REPLANS}) reached; sequence stopped"
+
+        return PipelineResult(
+            transcript=transcript,
+            sequence=outcome.sequence,
+            results=results,
+            succeeded=outcome.succeeded,
+            latency=LatencyBreakdown(
+                stt_ms=stt_ms,
+                planning_ms=planning_ms,
+                first_action_ms=first_action_ms,
+                total_ms=total_ms,
+            ),
+            error=error,
+            interrupt=interrupt,
+        )
+
+    # -- turn execution ----------------------------------------------------
+
+    def _run_turn(self, transcript: str, request_start: float) -> _TurnOutcome:
+        """Plan and execute one transcript; emit its planning latency and HUD."""
         self._emit(HudEvent(state=HudState.LISTENING, transcript=transcript))
 
         # 2. Tier-1 planning ----------------------------------------------
@@ -228,18 +330,15 @@ class Pipeline:
             self._emit_latency("tier1_planning", planning_ms, error=type(exc).__name__)
             # No escalation in ticket 1: report and stop.
             self._emit(HudEvent(state=HudState.STOPPED, detail=str(exc)))
-            return PipelineResult(
-                transcript=transcript,
+            return _TurnOutcome(
                 sequence=ActionSequence(steps=[]),
                 results=[],
                 succeeded=False,
-                latency=LatencyBreakdown(
-                    stt_ms=stt_ms,
-                    planning_ms=planning_ms,
-                    first_action_ms=None,
-                    total_ms=(time.perf_counter() - request_start) * 1000.0,
-                ),
                 error=str(exc),
+                planning_ms=planning_ms,
+                first_action_ms=None,
+                interrupt=None,
+                aborted=False,
             )
         planning_ms = (time.perf_counter() - plan_start) * 1000.0
         self._emit_latency("tier1_planning", planning_ms)
@@ -253,21 +352,67 @@ class Pipeline:
                 f"{self._min_confidence:.2f} — not dispatching"
             )
             self._emit(HudEvent(state=HudState.STOPPED, detail=detail))
-            return PipelineResult(
-                transcript=transcript,
+            return _TurnOutcome(
                 sequence=sequence,
                 results=[],
                 succeeded=False,
-                latency=LatencyBreakdown(
-                    stt_ms=stt_ms,
-                    planning_ms=planning_ms,
-                    first_action_ms=None,
-                    total_ms=(time.perf_counter() - request_start) * 1000.0,
-                ),
                 error=detail,
+                planning_ms=planning_ms,
+                first_action_ms=None,
+                interrupt=None,
+                aborted=False,
             )
 
         # 3. Execution -----------------------------------------------------
+        report, first_action_ms, interrupted = self._execute_sequence(
+            sequence, request_start
+        )
+
+        if report.aborted:
+            detail = _abort_detail(interrupted)
+            self._emit(HudEvent(state=HudState.STOPPED, detail=detail))
+            return _TurnOutcome(
+                sequence=sequence,
+                results=report.results,
+                succeeded=False,
+                error=detail,
+                planning_ms=planning_ms,
+                first_action_ms=first_action_ms,
+                interrupt=interrupted,
+                aborted=True,
+            )
+
+        if report.succeeded:
+            self._emit(HudEvent(state=HudState.DONE))
+            error = None
+        else:
+            if report.results:
+                last = report.results[-1]
+                # stderr can be empty on some failures; never emit a blank
+                # detail — name the tool and exit code instead.
+                detail = last.stderr or (
+                    f"{last.step.tool} failed (exit {last.exit_code})"
+                )
+            else:
+                detail = "no steps ran"
+            self._emit(HudEvent(state=HudState.STOPPED, detail=detail))
+            error = detail
+
+        return _TurnOutcome(
+            sequence=sequence,
+            results=report.results,
+            succeeded=report.succeeded,
+            error=error,
+            planning_ms=planning_ms,
+            first_action_ms=first_action_ms,
+            interrupt=interrupted,
+            aborted=False,
+        )
+
+    def _execute_sequence(
+        self, sequence: ActionSequence, request_start: float
+    ) -> tuple[ExecutionReport, float | None, InterruptDecision | None]:
+        """Execute one sequence, bracketed by the barge-in lifecycle."""
         # `first_action` measures from request start to first dispatch, so it
         # captures the whole pre-action budget (STT + planning + overhead).
         first_action_box: list[float] = []
@@ -286,50 +431,42 @@ class Pipeline:
                 )
             )
 
-        with self._executor.hooks(
-            on_first_dispatch=_on_first_dispatch, on_step=_on_step
-        ):
-            report = self._executor.run_with_report(sequence)
+        barge_in_started = self._barge_in is not None
+        if self._barge_in is not None:
+            self._barge_in.execution_started()
 
-        # No dispatch (empty sequence) = no first-action measurement; report
-        # it as missing rather than fabricating a duration.
-        if first_action_box:
-            first_action_ms = (first_action_box[0] - request_start) * 1000.0
-            self._emit_latency("first_action", first_action_ms)
-        else:
-            first_action_ms = None
+        try:
+            with self._executor.hooks(
+                on_first_dispatch=_on_first_dispatch, on_step=_on_step
+            ):
+                report = self._executor.run_with_report(sequence)
+        finally:
+            # Never leave the interrupt FSM armed after a run, even if a
+            # controller ever raises.
+            interrupted = (
+                self._barge_in.execution_completed() if barge_in_started else None
+            )
 
-        total_ms = (time.perf_counter() - request_start) * 1000.0
-        self._emit_latency("total", total_ms, succeeded=report.succeeded)
-
-        if report.succeeded:
-            self._emit(HudEvent(state=HudState.DONE))
-        else:
-            if report.results:
-                last = report.results[-1]
-                # stderr can be empty on some failures; never emit a blank
-                # detail — name the tool and exit code instead.
-                detail = last.stderr or (
-                    f"{last.step.tool} failed (exit {last.exit_code})"
-                )
-            else:
-                detail = "no steps ran"
-            self._emit(HudEvent(state=HudState.STOPPED, detail=detail))
-
-        return PipelineResult(
-            transcript=transcript,
-            sequence=sequence,
-            results=report.results,
-            succeeded=report.succeeded,
-            latency=LatencyBreakdown(
-                stt_ms=stt_ms,
-                planning_ms=planning_ms,
-                first_action_ms=first_action_ms,
-                total_ms=total_ms,
-            ),
+        first_action_ms = (
+            (first_action_box[0] - request_start) * 1000.0
+            if first_action_box
+            else None
         )
+        return report, first_action_ms, interrupted
 
     # -- internals ---------------------------------------------------------
 
     def _emit_latency(self, stage: str, ms: float, **fields) -> None:
         emit_latency(stage, ms, sink=self._log, **fields)
+
+
+def _abort_detail(interrupted: InterruptDecision | None) -> str:
+    match interrupted:
+        case Abort():
+            return "aborted by user"
+        case Steer() as steer:
+            return f"steering: {steer.transcript}"
+        case None:
+            return "interrupted"
+        case _ as unreachable:
+            assert_never(unreachable)
