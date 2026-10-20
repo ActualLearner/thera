@@ -1,6 +1,6 @@
 # 07: OSController + Executor expansion
 
-**Status:** implemented + two review rounds folded — branch `feat/ticket-07-oscontroller`; verified headlessly against injected runner/resolver seams (no X display): pytest 435 / node 29 green, contracts untouched. `bash` policy probed through the real runner with allow-listed commands only; live `xdotool`/`wmctrl` runs pending a desktop session. PR next.
+**Status:** done (PR #9, merge `52fc3e4`, 2026-10-19) — rounds 1–3 closed. pytest 435 / node 29 / 0 contract lines. **Pending a desktop session** for real `xdotool`/`wmctrl` exercise; all real-tool paths only verified through the injected runner seam.
 **Blocked by:** 00
 
 **What to build:**
