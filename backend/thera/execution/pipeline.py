@@ -27,6 +27,12 @@ sequence with partial results intact (no undo); a `Steer` does the same and
 then replans from the barge-in transcript on this thread. `Enqueue` and
 `Ignore` never interrupt. The audio/STT side calls `barge_in.observe(text)`;
 this module owns the synchronous replan and HUD events.
+
+Pre-warming (ticket 16): when a `WarmService` is injected, a planned sequence's
+window-bearing steps are handed to it after the confidence gate and before
+dispatch. `observe_sequence` only *schedules* CDP/AX warming (the work runs on
+the service's spawn seam), so it never delays or fails the action path; a warm
+failure is recorded by the service, not surfaced here.
 """
 
 from __future__ import annotations
@@ -43,6 +49,7 @@ from thera.audio.endpointing import (
 )
 from thera.contracts import ActionSequence, HudEvent, HudState, StepResult
 from thera.execution.executor import ExecutionReport, Executor
+from thera.grounding.warm import WarmSink
 from thera.interrupts.barge_in import Abort, BargeInController, InterruptDecision, Steer
 from thera.latency import LatencyBreakdown, LogRecord, emit_latency
 
@@ -115,11 +122,17 @@ class Pipeline:
         min_confidence: float = DEFAULT_MIN_CONFIDENCE,
         endpointing: EndpointingController | None = None,
         barge_in: BargeInController | None = None,
+        warm: WarmSink | None = None,
     ) -> None:
         if endpointing is not None and not callable(getattr(endpointing, "run", None)):
             raise ValueError(
                 "endpointing must provide run(source), "
                 f"got {type(endpointing).__name__}"
+            )
+        if warm is not None and not callable(getattr(warm, "observe_sequence", None)):
+            raise ValueError(
+                "warm must provide observe_sequence(sequence), "
+                f"got {type(warm).__name__}"
             )
         if barge_in is not None:
             if not callable(getattr(barge_in, "observe", None)):
@@ -145,6 +158,7 @@ class Pipeline:
         self._endpointing = (
             endpointing if endpointing is not None else EndpointingController()
         )
+        self._warm = warm
 
     # -- public API --------------------------------------------------------
 
@@ -364,6 +378,12 @@ class Pipeline:
             )
 
         # 3. Execution -----------------------------------------------------
+        # Warm the CDP/AX path for any app this sequence is about to touch.
+        # Scheduling only: the service runs the warm on its own thread, so a
+        # dead Chrome cannot delay or fail the action path (ticket 16).
+        if self._warm is not None:
+            self._warm.observe_sequence(sequence)
+
         report, first_action_ms, interrupted = self._execute_sequence(
             sequence, request_start
         )
