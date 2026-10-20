@@ -66,6 +66,7 @@ test('every record kind has a canonical wire value', () => {
     'plan',
     'transcript',
     'verdict',
+    'vision',
   ]);
 });
 
