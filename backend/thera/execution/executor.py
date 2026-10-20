@@ -12,8 +12,8 @@ The Executor does not import any concrete OSController; it depends only on the
 Ticket 10 adds the abort half of barge-in: an injected `AbortToken` is checked
 before each step and again after the controller returns, so a killed step stops
 the sequence without being reported as a Tier-2 failure. The token's kill
-callback is the process-level seam (`LinuxController.kill_current_step` in the
-real app); tests inject a recording callback.
+callback is the process-level seam (`LinuxController.kill_current_step` is the
+real Linux path); tests inject a recording callback.
 """
 
 from __future__ import annotations

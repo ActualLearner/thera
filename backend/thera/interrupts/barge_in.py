@@ -526,6 +526,13 @@ class BargeInController:
             return Ignore(
                 text, latency, verdict.degraded_reason, degraded=True
             )
+        if not isinstance(verdict.label, InterruptLabel):
+            return Ignore(
+                text,
+                latency,
+                f"detailed classifier returned a non-label {verdict.label!r}",
+                degraded=True,
+            )
         return decision_from_label(verdict.label, text, latency_ms=latency)
 
     def _record_latency(self, decision: InterruptDecision) -> None:

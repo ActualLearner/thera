@@ -104,14 +104,6 @@ class KillRecorder:
         return self._result
 
 
-class FakeClock:
-    def __init__(self, now: float = 10.0) -> None:
-        self.now = now
-
-    def __call__(self) -> float:
-        return self.now
-
-
 def _controller(
     *answers: object,
     kill_result: bool = True,
@@ -431,6 +423,21 @@ def test_a_non_verdict_from_the_detailed_seam_degrades_to_ignore() -> None:
     assert kill.calls == 0
 
 
+def test_a_detailed_verdict_with_a_non_label_degrades_to_ignore() -> None:
+    controller, _, kill, token = _detailed_controller(
+        InterruptVerdict(label=cast(InterruptLabel, "abort"))
+    )
+    controller.execution_started()
+
+    outcome = controller.observe("stop")
+
+    assert isinstance(outcome.decision, Ignore)
+    assert outcome.decision.degraded is True
+    assert "non-label" in (outcome.decision.reason or "")
+    assert kill.calls == 0
+    assert token.requested is False
+
+
 def test_detailed_verdict_latency_and_confidence_reach_the_decision() -> None:
     controller, _, _, _ = _detailed_controller(
         InterruptVerdict(
@@ -455,6 +462,38 @@ def test_contract_only_classifier_reports_no_latency_measurement() -> None:
     outcome = controller.observe("stop")
 
     assert outcome.decision.latency_ms is None
+
+
+def test_detailed_verdict_emits_the_measured_classifier_latency() -> None:
+    classifier = DetailedFakeClassifier(
+        InterruptVerdict(label=InterruptLabel.ABORT, latency_ms=12.5, choice="abort")
+    )
+    records: list[dict] = []
+    controller = BargeInController(
+        classifier, abort_token=AbortToken(kill=KillRecorder()), log=records.append
+    )
+    controller.execution_started()
+
+    controller.observe("stop")
+
+    assert records[-1]["stage"] == "interrupt_classify"
+    assert records[-1]["ms"] == 12.5
+    assert records[-1]["label"] == "abort"
+    assert records[-1]["degraded"] is False
+
+
+def test_contract_only_classifier_emits_no_fabricated_latency() -> None:
+    records: list[dict] = []
+    controller = BargeInController(
+        FakeClassifier(InterruptLabel.ABORT),
+        abort_token=AbortToken(kill=KillRecorder()),
+        log=records.append,
+    )
+    controller.execution_started()
+
+    controller.observe("stop")
+
+    assert records == []
 
 
 def test_blank_barge_in_transcript_is_not_sent_to_the_classifier() -> None:

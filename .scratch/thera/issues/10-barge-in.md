@@ -23,7 +23,7 @@
 - `backend/thera/execution/executor.py` — optional `abort_token`; checked before and after every step. `ExecutionReport.aborted`; an aborted run is not `succeeded`, does not set `failed_step`, and never fires the Tier-2 escalation hook (user intent ≠ failure).
 - `backend/thera/execution/linux.py` — `PopenRunner` (default) keeps the live process so `LinuxController.kill_current_step()` can terminate an in-flight step; the spawn function is injectable and the kill path is tested with a fake process. Injected runners without `kill` honestly report `False`.
 - `backend/thera/execution/pipeline.py` — execution is bracketed by the barge-in lifecycle. `Abort` stops with partial results intact (no undo, HUD `stopped`); `Steer` stops the old sequence and replans/re-executes from the barge-in transcript (bounded to 5 replans); `Enqueue`/`Ignore` never interrupt. `PipelineResult.interrupt` carries the terminal decision. A pipeline with barge-in rejects an executor that does not share its abort latch.
-- `backend/tests/test_barge_in.py` — 62 hermetic tests: label mapping + exhaustiveness, every FSM state/event combination and the invariant crashes, purity, all four effects, degradation paths, idle/terminal/race behaviour, constructor misuse, abort-latch semantics, executor abort/no-escalation, `PopenRunner` in-flight kill and timeout, and pipeline abort/steer/enqueue/ignore/runaway-steer integration.
+- `backend/tests/test_barge_in.py` — 65 hermetic tests: label mapping + exhaustiveness, every FSM state/event combination and the invariant crashes, purity, all four effects, degradation paths, idle/terminal/race behaviour, constructor misuse, abort-latch semantics, executor abort/no-escalation, `PopenRunner` in-flight kill and timeout, and pipeline abort/steer/enqueue/ignore/runaway-steer integration.
 
 ## Honest caveats / pending a desktop session
 
@@ -36,4 +36,4 @@
 - **No composition root exists in this ticket.** The app must build one `AbortToken(kill=linux_controller.kill_current_step)` and pass it to both `Executor(..., abort_token=token)` and `BargeInController(..., abort_token=token)`; `Pipeline` rejects a mismatched pair. There is no Python sidecar entry point in the repo yet, so this wiring is documented rather than exercised end to end.
 - No `src-tauri/` or `src/hud/` changes; no frozen-contract changes.
 
-Suite: backend **532 → 594 green** for this ticket's diff; after merging the latest `integration/milestone-1` tip (tickets 12/13) the combined branch is **706 green**; `node --test` **29 unchanged**; `backend/thera/contracts.py` untouched.
+Suite: backend **532 → 597 green** for this ticket's diff; after merging the latest `integration/milestone-1` tip (tickets 12/13) the combined branch is **709 green**; `node --test` **29 unchanged**; `backend/thera/contracts.py` untouched.
