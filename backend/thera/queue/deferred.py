@@ -530,7 +530,8 @@ class DeferredQueue:
 
         During execution that is exactly "appended"; the queue is never idle
         on this path because ``BargeInController.observe`` only classifies
-        while a sequence is running.
+        while a sequence is running. On ``False``, :attr:`last_outcome` holds
+        the labelled :class:`Dropped` reason.
         """
         outcome = self.request(goal)
         return isinstance(outcome, (Queued, InvokeNow))
