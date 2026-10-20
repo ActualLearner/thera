@@ -36,4 +36,4 @@
 - **No composition root exists in this ticket.** The app must build one `AbortToken(kill=linux_controller.kill_current_step)` and pass it to both `Executor(..., abort_token=token)` and `BargeInController(..., abort_token=token)`; `Pipeline` rejects a mismatched pair. There is no Python sidecar entry point in the repo yet, so this wiring is documented rather than exercised end to end.
 - No `src-tauri/` or `src/hud/` changes; no frozen-contract changes.
 
-Suite: backend **532 → 594 green**; `node --test` **29 unchanged**; `backend/thera/contracts.py` untouched.
+Suite: backend **532 → 594 green** for this ticket's diff; after merging the latest `integration/milestone-1` tip (tickets 12/13) the combined branch is **706 green**; `node --test` **29 unchanged**; `backend/thera/contracts.py` untouched.
