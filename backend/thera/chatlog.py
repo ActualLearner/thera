@@ -14,6 +14,8 @@ pipeline.Pipeline` — from the values it already has (``ActionSequence``,
 * :class:`PlanRecord` — the agent's response: rationale, confidence, steps.
 * :class:`ActionRecord` — one **completed** step and its structured outcome.
 * :class:`VerdictRecord` — how the turn ended (success, or the honest detail).
+* :class:`VisionRecord` — the Vision Gate's decision/active state (ticket 14),
+  so the HUD can show the ``👁 Vision`` indicator and the optional popup.
 
 New variants are added to the union and every ``match`` over it must stay
 exhaustive (:func:`record_to_wire` ends in ``assert_never`` — B3/B5).
@@ -46,6 +48,7 @@ class RecordKind(str, Enum):
     PLAN = "plan"
     ACTION = "action"
     VERDICT = "verdict"
+    VISION = "vision"
 
 
 @dataclass(frozen=True)
@@ -115,8 +118,42 @@ class VerdictRecord(ChatRecord):
     kind: ClassVar[RecordKind] = RecordKind.VERDICT
 
 
+@dataclass(frozen=True)
+class VisionRecord(ChatRecord):
+    """The Vision Gate's user-visible state (ticket 14).
+
+    ``active`` is True while a screenshot is being captured/grounded; False
+    otherwise. When False, ``reason`` carries the structured degradation tag
+    (e.g. ``vision_disabled``) and ``message`` the honest user-facing line.
+    ``popup`` is the backend's answer to "may the HUD raise a Vision-Needed
+    popup for this record?" — the HUD renders, it does not decide.
+    """
+
+    active: bool
+    message: str
+    reason: str | None = None
+    app: str | None = None
+    popup: bool = False
+    target: str | None = None
+    kind: ClassVar[RecordKind] = RecordKind.VISION
+
+    def __post_init__(self) -> None:
+        # The HUD derives its indicator from `active`; a truthy string would
+        # render a state the backend never decided (B5: logic, not data).
+        if type(self.active) is not bool:
+            raise ValueError(
+                f"vision record active must be a boolean, got {type(self.active).__name__}"
+            )
+        if not isinstance(self.message, str):
+            raise ValueError(
+                f"vision record message must be a string, got {type(self.message).__name__}"
+            )
+
+
 #: The closed union every consumer must handle exhaustively.
-AnyChatRecord = TranscriptRecord | PlanRecord | ActionRecord | VerdictRecord
+AnyChatRecord = (
+    TranscriptRecord | PlanRecord | ActionRecord | VerdictRecord | VisionRecord
+)
 
 #: Where the pipeline sends each record. The sidecar wires this to stdout.
 RecordSink = Callable[[ChatRecord], None]
@@ -204,6 +241,30 @@ class ChatLog:
             )
         )
 
+    def vision(
+        self,
+        *,
+        active: bool,
+        message: str,
+        reason: str | None = None,
+        app: str | None = None,
+        popup: bool = False,
+        target: str | None = None,
+    ) -> VisionRecord:
+        """Record one Vision-Gate state change for the HUD indicator/popup."""
+        return self._add(
+            VisionRecord(
+                id=self._next_id(),
+                timestamp=self._now(),
+                active=active,
+                message=message,
+                reason=reason,
+                app=app,
+                popup=popup,
+                target=target,
+            )
+        )
+
     # -- inspection --------------------------------------------------------
 
     @property
@@ -286,6 +347,16 @@ def record_to_wire(record: AnyChatRecord) -> dict[str, object]:
                 "succeeded": record.succeeded,
                 "detail": record.detail,
             }
+        case VisionRecord():
+            return {
+                **base,
+                "active": record.active,
+                "message": record.message,
+                "reason": record.reason,
+                "app": record.app,
+                "popup": record.popup,
+                "target": record.target,
+            }
         case _:  # pragma: no cover - exhaustiveness proof
             assert_never(record)
 
@@ -309,6 +380,7 @@ __all__ = [
     "RecordSink",
     "TranscriptRecord",
     "VerdictRecord",
+    "VisionRecord",
     "chat_frame",
     "record_to_wire",
 ]

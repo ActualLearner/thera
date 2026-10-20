@@ -15,14 +15,15 @@
  * explicit placeholder. Nothing is invented to fill a gap.
  */
 
-/** @typedef {'transcript'|'plan'|'action'|'verdict'} ChatRecordKind */
+/** @typedef {'transcript'|'plan'|'action'|'verdict'|'vision'} ChatRecordKind */
 
-/** The four wire discriminators; order matches `RecordKind` in chatlog.py. */
+/** The five wire discriminators; order matches `RecordKind` in chatlog.py. */
 export const CHAT_KINDS = Object.freeze({
   TRANSCRIPT: 'transcript',
   PLAN: 'plan',
   ACTION: 'action',
   VERDICT: 'verdict',
+  VISION: 'vision',
 });
 
 /** Maximum records retained in the HUD (the panel shows the tail). */
@@ -115,6 +116,16 @@ export function normalizeRecord(raw) {
         ...base,
         succeeded: optionalBool(raw.succeeded),
         detail: optionalString(raw.detail),
+      };
+    case CHAT_KINDS.VISION:
+      return {
+        ...base,
+        active: optionalBool(raw.active),
+        message: optionalString(raw.message),
+        reason: optionalString(raw.reason),
+        app: optionalString(raw.app),
+        popup: optionalBool(raw.popup),
+        target: optionalString(raw.target),
       };
     default:
       throw new TypeError(
@@ -210,6 +221,16 @@ export function recordLine(record) {
         return { label: 'Stopped', text: record.detail ?? 'failed (no detail)' };
       }
       return { label: 'Verdict', text: 'outcome unavailable' };
+    case CHAT_KINDS.VISION:
+      if (record.active === null) {
+        return { label: 'Vision', text: 'state unavailable' };
+      }
+      return {
+        label: 'Vision',
+        text:
+          record.message ??
+          (record.active ? '👁 Vision is active' : record.reason ?? 'vision blocked'),
+      };
     default:
       throw new TypeError(`unhandled chat record kind: ${JSON.stringify(record.kind)}`);
   }
@@ -232,5 +253,9 @@ export function recordLine(record) {
  *   stdout: string, stderr: string, reason: string|null,
  * }} ActionChatRecord
  * @typedef {ChatRecordBase & {succeeded: boolean|null, detail: string|null}} VerdictChatRecord
- * @typedef {TranscriptChatRecord | PlanChatRecord | ActionChatRecord | VerdictChatRecord} ChatRecord
+ * @typedef {ChatRecordBase & {
+ *   active: boolean|null, message: string|null, reason: string|null,
+ *   app: string|null, popup: boolean|null, target: string|null,
+ * }} VisionChatRecord
+ * @typedef {TranscriptChatRecord | PlanChatRecord | ActionChatRecord | VerdictChatRecord | VisionChatRecord} ChatRecord
  */

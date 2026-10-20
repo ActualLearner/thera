@@ -20,6 +20,7 @@ import {
 } from './reduce.js';
 import { emptyQueue, cancelGoal, snapshot as snapshotQueue } from './queue.js';
 import { appendRecord, initialChat, recordLine } from './chat.js';
+import { latestVision, renderVision } from './vision.js';
 import { replayDemo } from './demo.js';
 
 /** Names emitted from Rust via `app.emit(...)`; see src-tauri/src/ipc.rs. */
@@ -76,6 +77,7 @@ function render() {
 
   el.chat.replaceChildren(...chat.map(chatRow));
   el.chatEmpty.hidden = chat.length > 0;
+  renderVision(latestVision(chat));
 
   el.queue.replaceChildren(...deferredQueue.goals.map((g) => queueRow(g)));
   el.queueEmpty.hidden = deferredQueue.goals.length > 0;

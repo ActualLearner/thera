@@ -1,0 +1,53 @@
+/*
+ * Vision Gate surfaces (ticket 14), kept out of hud.css so the queue/chat
+ * panels can change independently.
+ */
+
+.hud__vision {
+  align-self: flex-start;
+  padding: 2px 8px;
+  border: 1px solid var(--busy, #4ea1ff);
+  border-radius: 999px;
+  background: var(--bg-elev, #23262e);
+  color: var(--busy, #4ea1ff);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.hud__vision[hidden],
+.hud__vision-popup[hidden] {
+  display: none;
+}
+
+.hud__vision-popup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--warn, #f5a524);
+  border-radius: 8px;
+  background: var(--bg-panel, #1c1f25);
+  color: var(--text, #e7e9ee);
+  font-size: 12px;
+}
+
+.hud__vision-message {
+  margin: 0;
+}
+
+.hud__vision-dismiss {
+  align-self: flex-end;
+  padding: 2px 9px;
+  border: 1px solid var(--border, #2e323b);
+  border-radius: 6px;
+  background: var(--bg-elev, #23262e);
+  color: var(--text-dim, #9aa0ad);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.hud__vision-dismiss:hover {
+  color: var(--text, #e7e9ee);
+}
