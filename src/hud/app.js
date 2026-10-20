@@ -1,15 +1,15 @@
 /**
  * Thera HUD — DOM wiring.
  *
- * Two event sources, one sink:
- *   - real mode: the Rust shell pushes `HudEvent`s over `hud-event` and
+ * Three event sources, one sink:
+ *   - real mode: the Rust shell pushes `HudEvent`s over `hud-event`,
  *     Deferred Queue snapshots (relayed from the Agent Backend sidecar) over
- *     `queue-event`.
+ *     `queue-event`, and chat/audit records over `chat-event`.
  *   - demo mode: `?demo=1` (or `?demo=<speed>`) replays the canned script in
  *     demo.js, so the HUD is verifiable by just opening index.html in a browser.
  *
- * All state lives in reduce.js (HUD view) and queue.js (Deferred Queue); this
- * file only turns that state into DOM.
+ * All state lives in reduce.js (HUD view), queue.js (Deferred Queue), and
+ * chat.js (chat/audit records); this file only turns that state into DOM.
  */
 
 import {
@@ -19,11 +19,13 @@ import {
   statusLine,
 } from './reduce.js';
 import { emptyQueue, cancelGoal, snapshot as snapshotQueue } from './queue.js';
+import { appendRecord, initialChat, recordLine } from './chat.js';
 import { replayDemo } from './demo.js';
 
 /** Names emitted from Rust via `app.emit(...)`; see src-tauri/src/ipc.rs. */
 export const HUD_EVENT_NAME = 'hud-event';
 export const QUEUE_EVENT_NAME = 'queue-event';
+export const CHAT_EVENT_NAME = 'chat-event';
 
 /** The DOM handles, resolved lazily so this module can be imported in a
  * non-browser environment (tests) without throwing. */
@@ -34,6 +36,8 @@ function dom() {
     transcript: document.getElementById('transcript'),
     log: document.getElementById('log'),
     logEmpty: document.getElementById('log-empty'),
+    chat: document.getElementById('chat'),
+    chatEmpty: document.getElementById('chat-empty'),
     queue: document.getElementById('queue'),
     queueEmpty: document.getElementById('queue-empty'),
     demo: /** @type {HTMLButtonElement} */ (document.getElementById('demo-toggle')),
@@ -46,9 +50,12 @@ let view = initialView();
 /** The Deferred Queue (see queue.js). */
 let deferredQueue = emptyQueue();
 
+/** The chat / audit record stream, oldest first (see chat.js). */
+let chat = initialChat();
+
 /**
  * Render the whole view — cheap enough for a tray HUD, and avoids subtle
- * partial-update bugs. The log and queue are the only growing lists.
+ * partial-update bugs. The chat, log and queue are the only growing lists.
  */
 function render() {
   const el = dom();
@@ -66,6 +73,9 @@ function render() {
 
   el.log.replaceChildren(...view.log.map(logRow));
   el.logEmpty.hidden = view.log.length > 0;
+
+  el.chat.replaceChildren(...chat.map(chatRow));
+  el.chatEmpty.hidden = chat.length > 0;
 
   el.queue.replaceChildren(...deferredQueue.goals.map((g) => queueRow(g)));
   el.queueEmpty.hidden = deferredQueue.goals.length > 0;
@@ -90,6 +100,50 @@ function logRow(entry) {
 
   li.append(t, s, m);
   return li;
+}
+
+/**
+ * One chat/audit record row. Records carry epoch-seconds timestamps (the same
+ * unit as Episodes rows); `formatClock` takes epoch milliseconds.
+ * @param {import('./chat.js').ChatRecord} record
+ */
+function chatRow(record) {
+  const li = document.createElement('li');
+  li.dataset.kind = record.kind;
+  li.dataset.recordId = record.id;
+  const ok =
+    record.kind === 'action'
+      ? record.ok
+      : record.kind === 'verdict'
+        ? record.succeeded
+        : null;
+  if (ok !== null) li.dataset.ok = String(ok);
+
+  const { label, text } = recordLine(record);
+
+  const t = document.createElement('span');
+  t.className = 't';
+  t.textContent = formatClock(record.timestamp * 1000);
+
+  const s = document.createElement('span');
+  s.className = 's';
+  s.textContent = label;
+
+  const m = document.createElement('span');
+  m.className = 'm';
+  m.textContent = text;
+
+  li.append(t, s, m);
+  return li;
+}
+
+/** Wall-clock time for a log row; `at` is epoch milliseconds. */
+function formatClock(at) {
+  return new Date(at).toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
 }
 
 /** @param {{id: string, goal: string}} item */
@@ -161,9 +215,32 @@ export function ingestQueue(raw) {
   render();
 }
 
+/**
+ * One chat/audit record from the shell (`chat-event` payload:
+ * `{"chat": <record>}`; a bare record is also accepted). Best-effort: a
+ * malformed frame is logged and leaves the panel untouched — the HUD never
+ * fabricates a record to fill the gap.
+ */
+export function ingestChat(raw) {
+  const payload =
+    raw !== null && typeof raw === 'object' && 'chat' in raw ? raw.chat : raw;
+  try {
+    chat = appendRecord(chat, payload);
+  } catch (err) {
+    console.error('[thera-hud] bad chat record', raw, err);
+    return;
+  }
+  render();
+}
+
 /** Test seam: current view snapshot. */
 export function currentView() {
   return view;
+}
+
+/** Test seam: current chat record stream. */
+export function currentChat() {
+  return chat;
 }
 
 /** Test seam: current queue snapshot. */
@@ -175,6 +252,7 @@ export function currentQueue() {
 export function reset() {
   view = initialView();
   deferredQueue = emptyQueue();
+  chat = initialChat();
   try {
     render();
   } catch {
@@ -192,12 +270,15 @@ export function demoConfig(search = location.search) {
 }
 
 /**
- * Route one demo event to the right sink (HudEvent vs queue snapshot).
- * @param {{delayMs: number, queue?: string[]}} ev
+ * Route one demo event to the right sink (chat record, queue snapshot, or
+ * HudEvent).
+ * @param {{delayMs: number, queue?: string[], chat?: object}} ev
  */
 function demoSink(ev) {
   const { delayMs, ...rest } = ev;
-  if (rest.queue) {
+  if (rest.chat) {
+    ingestChat(rest);
+  } else if (rest.queue) {
     ingestQueue(rest);
   } else {
     ingest(rest);
@@ -216,9 +297,11 @@ async function connectTauri() {
   }
   const unHud = await tauri.event.listen(HUD_EVENT_NAME, (e) => ingest(e.payload));
   const unQ = await tauri.event.listen(QUEUE_EVENT_NAME, (e) => ingestQueue(e.payload));
+  const unChat = await tauri.event.listen(CHAT_EVENT_NAME, (e) => ingestChat(e.payload));
   return () => {
     unHud();
     unQ();
+    unChat();
   };
 }
 
