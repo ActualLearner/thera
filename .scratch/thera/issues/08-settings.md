@@ -11,9 +11,9 @@
 **Built:**
 
 - `backend/thera/settings.py` — `SettingsStore` with injectable settings path, profile path, clock, and profile builder. Four typed fields: `vision_toggle` (default `false`), `input_modes` (`hold-to-talk` default, `wake-word` alternative), `vision_needed_popup_toggle` (default `true` / opt out), `voice_verbosity` (`silent` / `smart-on-error` / `full-voice`, spec user story 9 vocabulary).
-- Persistence: atomic unique-temp write; missing file → defaults with `MISSING`; corrupt/unreadable file → defaults with `CORRUPT`/`UNREADABLE`, an actionable `reason`, a log warning, and a `corrupt` signal — corrupt data is never read as valid and a normal save refuses to overwrite it unless `force=True`; unknown keys are kept, warned about, and re-emitted; save failures return `SaveResult(saved=False, reason=...)` instead of raising.
+- Persistence: atomic unique-temp write; missing file → defaults with `MISSING`; corrupt/unreadable file → defaults with `CORRUPT`/`UNREADABLE`, an actionable `reason`, a log warning, and a `corrupt` signal (`true` for both statuses) — corrupt data is never read as valid and a normal save refuses to overwrite it while it is still present (delete/move it and retry, or pass `force=True`); unknown keys are kept, warned about, and re-emitted; save failures return `SaveResult(saved=False, reason=...)` instead of raising.
 - `rescan_pc()` — fresh, write-only PC-Profile rebuild through ticket 04's `build_default_pc_profile` + `write_pc_profile`, with a `RescanResult` that reports a profile-write failure (profile still returned in memory, like boot). No diffing/merge: ADR-0002's "diffed thereafter" is not implemented yet and is explicitly out of ticket 08's scope.
-- `backend/tests/test_settings.py` — 46 hermetic tests (all paths injected; no real `~/.thera`). Backend pytest **435 → 481 green**; `node --test` **29 unchanged**.
+- `backend/tests/test_settings.py` — 49 hermetic tests (all paths injected; no real `~/.thera`). Backend pytest **435 → 484 green**; `node --test` **29 unchanged**.
 
 **Honest scope / caveats:**
 

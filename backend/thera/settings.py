@@ -22,8 +22,9 @@ Persistence rules (the part that matters on a stock laptop):
   ``CORRUPT``. Both carry an actionable :attr:`SettingsStore.reason` and are
   logged. Corrupt data claims nothing — no value is read out of it — and the
   defaults are explicitly a safe runtime fallback, not a claim about the file.
-  A corrupt or unreadable file is not overwritten by a normal save;
-  ``force=True`` is the explicit way to replace it.
+  A corrupt or unreadable file is not overwritten while it is still present;
+  move or delete it and retry, or ``force=True`` is the explicit way to
+  replace it in place.
 * Unknown keys are **kept and warned about** (forward compatibility without
   silent absorption): they are listed in :attr:`SettingsStore.unknown_keys`,
   logged, and re-emitted on save. A known key with the wrong type is not
@@ -311,8 +312,13 @@ class SettingsStore:
 
     @property
     def corrupt(self) -> bool:
-        """True when the file existed but could not be trusted."""
-        return self._status is SettingsStatus.CORRUPT
+        """True when the file existed but could not be trusted.
+
+        Covers both ``CORRUPT`` (unparsable / schema-invalid) and
+        ``UNREADABLE`` (permissions, I/O): neither can be read as valid
+        settings, so neither may be silently overwritten.
+        """
+        return self._status in (SettingsStatus.CORRUPT, SettingsStatus.UNREADABLE)
 
     # -- writes ------------------------------------------------------------
 
@@ -325,9 +331,9 @@ class SettingsStore:
         does not undo the in-memory update; the app can keep running with the
         new value and surface the reason.
 
-        ``force`` is only relevant after a corrupt or unreadable load: without
-        it a save refuses to overwrite the file, because that file may be the
-        only copy of settings we could not read.
+        ``force`` is only relevant after a corrupt or unreadable load: while
+        that file is still present, a save refuses to overwrite it, because it
+        may be the only copy of settings we could not read.
         """
         try:
             coerced = _coerce_field(field, value)
@@ -359,14 +365,22 @@ class SettingsStore:
         """Write the current values atomically, preserving unknown keys.
 
         Never raises for filesystem failures. After a corrupt or unreadable
-        load the write is refused unless ``force=True``; the refusal names the
-        file and the override. A successful write flips ``status`` to ``OK``.
+        load the write is refused while that file is still at ``self.path``;
+        move/delete it and retry, or pass ``force=True`` to replace it. The
+        ``exists()`` re-check keeps the remedy honest — the status is
+        snapshotted at construction, so a refusal cannot rely on the file
+        having been deleted already. A successful write flips ``status`` to
+        ``OK``.
         """
-        if self._status in (SettingsStatus.CORRUPT, SettingsStatus.UNREADABLE) and not force:
-            state = "corrupt" if self.corrupt else "unreadable"
+        if (
+            self._status in (SettingsStatus.CORRUPT, SettingsStatus.UNREADABLE)
+            and not force
+            and self.path.exists()
+        ):
             reason = (
-                f"refusing to overwrite {state} settings at {self.path}; "
-                "move or delete the file, or pass force=True to replace it"
+                f"refusing to overwrite {self._status.value} settings at "
+                f"{self.path}; move or delete the file and retry, or pass "
+                "force=True to replace it"
             )
             LOGGER.warning("settings: %s", reason)
             return SaveResult(saved=False, reason=reason)

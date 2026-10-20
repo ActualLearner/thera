@@ -335,9 +335,34 @@ def test_unreadable_path_degrades_with_a_reason(tmp_path):
     store = _store(tmp_path, path)
 
     assert store.status is SettingsStatus.UNREADABLE
+    assert store.corrupt is True
     assert store.reason is not None
     assert "could not read settings" in store.reason
     assert store.values == SettingsValues()
+
+
+def test_corrupt_property_covers_corrupt_and_unreadable_statuses(tmp_path):
+    missing = _store(tmp_path, tmp_path / "missing.json")
+    assert missing.status is SettingsStatus.MISSING
+    assert missing.corrupt is False
+
+    valid_path = tmp_path / "valid.json"
+    _write_json(valid_path, {"vision_toggle": True})
+    valid = _store(tmp_path, valid_path)
+    assert valid.status is SettingsStatus.OK
+    assert valid.corrupt is False
+
+    corrupt_path = tmp_path / "corrupt.json"
+    corrupt_path.write_text("{not valid json", encoding="utf-8")
+    corrupt = _store(tmp_path, corrupt_path)
+    assert corrupt.status is SettingsStatus.CORRUPT
+    assert corrupt.corrupt is True
+
+    unreadable_path = tmp_path / "unreadable.json"
+    unreadable_path.mkdir()
+    unreadable = _store(tmp_path, unreadable_path)
+    assert unreadable.status is SettingsStatus.UNREADABLE
+    assert unreadable.corrupt is True
 
 
 # --------------------------------------------------------------------------
@@ -408,6 +433,39 @@ def test_force_write_failure_for_an_unreadable_path_degrades(tmp_path):
     assert "could not write settings" in result.reason
     assert str(path) in result.reason
     assert list(tmp_path.glob(".*.tmp")) == []
+
+
+def test_deleting_a_corrupt_file_unblocks_a_later_save(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text("{not valid json", encoding="utf-8")
+    store = _store(tmp_path, path)
+    assert store.set("vision_toggle", True).saved is False
+    assert path.exists()
+
+    path.unlink()
+    result = store.save()
+
+    assert result.saved is True
+    assert store.status is SettingsStatus.OK
+    assert store.corrupt is False
+    # The in-memory update that was refused while the file existed is written.
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["vision_toggle"] is True
+
+
+def test_deleting_an_unreadable_path_unblocks_a_later_save(tmp_path):
+    path = tmp_path / "settings.json"
+    path.mkdir()
+    store = _store(tmp_path, path)
+    assert store.save().saved is False
+
+    path.rmdir()
+    result = store.save()
+
+    assert result.saved is True
+    assert store.status is SettingsStatus.OK
+    assert store.corrupt is False
+    assert path.is_file()
 
 
 def test_save_failure_when_parent_becomes_a_file_does_not_crash(tmp_path):
