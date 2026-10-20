@@ -28,7 +28,8 @@ says how the execution path reaches X11 or when Chrome should be warmed.
   with one pure `reduce(state, event, now)`; I/O is applied by the caller after
   the reduce (B6). `Dead` is terminal until an explicit `reset()`.
 - **`python-xlib` is the adapter, not the seam.** `XlibConnection` turns a
-  command into EWMH client messages, `ConfigureWindow`, or XTEST input. The
+  command into EWMH client messages (including `_NET_MOVERESIZE_WINDOW` for
+  move/resize) or XTEST input. The
   seam stays the `X11Connection`/`X11CommandSink` Protocol, so tests inject a
   fake and the controller never imports `python-xlib`.
 - **Fallback is the status quo, not an error.** `LinuxController` keeps building

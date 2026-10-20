@@ -5,8 +5,8 @@ and fallback; this module only turns a typed command into X11 requests over
 one already-open display:
 
 * window management uses EWMH client messages (`_NET_ACTIVE_WINDOW`,
-  `_NET_CLOSE_WINDOW`, `_NET_WM_STATE`) and core `ConfigureWindow` for
-  move/resize,
+  `_NET_CLOSE_WINDOW`, `_NET_WM_STATE`, `_NET_MOVERESIZE_WINDOW`) sent to the
+  root window,
 * pointer and keyboard input use the XTEST extension,
 * a window argument is either an X id (``0x…`` or decimal) or a title matched
   case-insensitively against `_NET_CLIENT_LIST` (last match wins, mirroring
@@ -161,11 +161,9 @@ class XlibConnection:
                     ),
                 )
             case MoveWindow(window=window, x=x, y=y):
-                self._window(window).configure(x=x, y=y)
-                self._sync()
+                self._move_window(window, x, y)
             case ResizeWindow(window=window, width=width, height=height):
-                self._window(window).configure(width=width, height=height)
-                self._sync()
+                self._resize_window(window, width, height)
             case _ as unreachable:
                 assert_never(unreachable)
 
@@ -230,12 +228,16 @@ class XlibConnection:
     def _send_client_message(
         self, window: Any, message_type: str, data: list[int]
     ) -> None:
+        # EWMH client messages are addressed *to the root window*; the target
+        # window is the event's `window` field (and, for _NET_WM_STATE, the
+        # subject of the state change). Sending to the client window instead is
+        # silently ignored by most window managers.
         event = self._xlib.protocol.event.ClientMessage(
             window=window,
             client_type=self._atom(message_type),
             data=(32, data),
         )
-        window.send_event(
+        self._root().send_event(
             event,
             event_mask=(
                 self._xlib.X.SubstructureRedirectMask
@@ -268,6 +270,29 @@ class XlibConnection:
             window,
             "_NET_WM_STATE",
             [1 if add else 0, first, second, 1, 0],
+        )
+
+    #: _NET_MOVERESIZE_WINDOW flag bits and application source indication.
+    _MOVERESIZE_X = 0x0100
+    _MOVERESIZE_Y = 0x0200
+    _MOVERESIZE_W = 0x0400
+    _MOVERESIZE_H = 0x0800
+    _SOURCE_APPLICATION = 0x1000
+
+    def _move_window(self, reference: str, x: int, y: int) -> None:
+        window = self._window(reference)
+        flags = (
+            self._SOURCE_APPLICATION | self._MOVERESIZE_X | self._MOVERESIZE_Y
+        )
+        self._send_client_message(window, "_NET_MOVERESIZE_WINDOW", [flags, x, y, 0, 0])
+
+    def _resize_window(self, reference: str, width: int, height: int) -> None:
+        window = self._window(reference)
+        flags = (
+            self._SOURCE_APPLICATION | self._MOVERESIZE_W | self._MOVERESIZE_H
+        )
+        self._send_client_message(
+            window, "_NET_MOVERESIZE_WINDOW", [flags, 0, 0, width, height]
         )
 
     # -- input -------------------------------------------------------------

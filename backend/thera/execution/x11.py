@@ -155,7 +155,7 @@ class MaximizeWindow(X11Command):
 
 @dataclass(frozen=True)
 class MoveWindow(X11Command):
-    """`wmctrl -e` (move) — core `ConfigureWindow`."""
+    """`wmctrl -e` (move) — EWMH `_NET_MOVERESIZE_WINDOW`."""
 
     window: str
     x: int
@@ -165,7 +165,7 @@ class MoveWindow(X11Command):
 
 @dataclass(frozen=True)
 class ResizeWindow(X11Command):
-    """`wmctrl -e` (resize) — core `ConfigureWindow`."""
+    """`wmctrl -e` (resize) — EWMH `_NET_MOVERESIZE_WINDOW`."""
 
     window: str
     width: int

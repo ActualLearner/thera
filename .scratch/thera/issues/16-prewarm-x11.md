@@ -32,8 +32,8 @@
   (`X11Performed` | `X11Unavailable`). Side effects (open/close) are applied by
   the pool after the reduce (B6).
 - `backend/thera/execution/x11_xlib.py` — real `python-xlib` adapter: EWMH
-  client messages for window management, `ConfigureWindow` for move/resize,
-  XTEST for pointer/keyboard. Window refs accept `0x…`/decimal ids or titles
+  client messages for window management (including `_NET_MOVERESIZE_WINDOW`
+  for move/resize), XTEST for pointer/keyboard. Window refs accept `0x…`/decimal ids or titles
   (case-insensitive, last match). Commands it cannot do natively (e.g.
   layout-dependent punctuation in `type`, missing XTEST) raise
   `X11UnsupportedError`, which keeps the pool `Ready` and falls back only for
@@ -69,10 +69,11 @@
 
 - **Live EWMH/XTEST behaviour is unverified.** The test box has no X display
   (and no `python-xlib` installed in the venv), so `XlibConnection`'s real
-  `send_event`/`configure`/`xtest_fake_input` calls are code-path-only. Its
-  command construction is pinned against a fake namespace; an out-of-tree
-  sanity check against the real `python-xlib` classes validated the
-  `ClientMessage` shape/API, but not a live server.
+  root-addressed `send_event`/`xtest_fake_input` calls are code-path-only. Its
+  command construction is pinned against a fake namespace (including the
+  root-window address, since addressing the client window is silently ignored
+  by most WMs); an out-of-tree sanity check against the real `python-xlib`
+  classes validated the `ClientMessage` shape/API, but not a live server.
 - **No desktop composition root is wired yet.** `Pipeline(warm=None)` and
   `LinuxController(x11=None)` are the defaults; the shell/sidecar wiring must
   opt in with `WarmService(CdpWarmup())` and `build_default_x11_pool()`.

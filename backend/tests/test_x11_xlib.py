@@ -77,33 +77,32 @@ class FakeProperty:
 
 
 class FakeWindow:
+    # Deliberately no `send_event` / `configure`: EWMH client messages are
+    # addressed to the root window, so a regression back to the client window
+    # fails loudly (AttributeError) instead of being silently accepted.
     def __init__(self, display: "FakeDisplay", window_id: int, title: str = "") -> None:
         self.display = display
         self.window_id = window_id
         self.title = title
-        self.events: list[tuple[FakeClientMessage, int]] = []
-        self.configures: list[dict] = []
 
     def get_full_property(self, atom, kind):
         if atom == self.display.atom("_NET_WM_NAME"):
             return FakeProperty(self.title.encode())
         return None
 
-    def send_event(self, event, event_mask):
-        self.events.append((event, event_mask))
-
-    def configure(self, **kwargs):
-        self.configures.append(kwargs)
-
 
 class FakeRoot:
     def __init__(self, display: "FakeDisplay") -> None:
         self.display = display
+        self.events: list[tuple[FakeClientMessage, int]] = []
 
     def get_full_property(self, atom, kind):
         if atom == self.display.atom("_NET_CLIENT_LIST"):
             return FakeProperty(list(self.display.windows))
         return None
+
+    def send_event(self, event, event_mask):
+        self.events.append((event, event_mask))
 
 
 class FakeDisplay:
@@ -164,9 +163,9 @@ def _window(display: FakeDisplay, window_id: int, title: str = "") -> FakeWindow
     return window
 
 
-def _message(window: FakeWindow) -> FakeClientMessage:
-    assert len(window.events) == 1
-    return window.events[0][0]
+def _message(display: FakeDisplay) -> FakeClientMessage:
+    assert len(display.root.events) == 1
+    return display.root.events[0][0]
 
 
 # --------------------------------------------------------------------------
@@ -174,29 +173,33 @@ def _message(window: FakeWindow) -> FakeClientMessage:
 # --------------------------------------------------------------------------
 
 
-def test_activate_by_id_sends_net_active_window():
+def test_activate_by_id_sends_net_active_window_to_root():
     connection, display = _connection()
     window = _window(display, 0x03A0000A)
 
     connection.perform(ActivateWindow(window="0x03a0000a"))
 
-    message = _message(window)
+    message = _message(display)
+    assert message.kwargs["window"] is window
     assert message.kwargs["client_type"] == display.atom("_NET_ACTIVE_WINDOW")
     assert message.kwargs["data"] == (32, [1, 0, 0, 0, 0])
+    assert display.root.events[0][1] == (
+        FakeX.SubstructureRedirectMask | FakeX.SubstructureNotifyMask
+    )
     assert display.synced == 1
 
 
 def test_activate_by_title_is_case_insensitive_and_last_match_wins():
     connection, display = _connection()
-    first = _window(display, 1, "Chrome — First")
+    _window(display, 1, "Chrome — First")
     second = _window(display, 2, "chrome — Second")
 
     connection.perform(ActivateWindow(window="CHROME"))
 
-    assert first.events == []
-    assert _message(second).kwargs["client_type"] == display.atom(
-        "_NET_ACTIVE_WINDOW"
-    )
+    assert len(display.root.events) == 1
+    message = _message(display)
+    assert message.kwargs["window"] is second
+    assert message.kwargs["client_type"] == display.atom("_NET_ACTIVE_WINDOW")
 
 
 def test_unknown_title_is_unsupported_not_a_connection_failure():
@@ -219,7 +222,8 @@ def test_close_sends_net_close_window():
 
     connection.perform(CloseWindow(window="5"))
 
-    message = _message(window)
+    message = _message(display)
+    assert message.kwargs["window"] is window
     assert message.kwargs["client_type"] == display.atom("_NET_CLOSE_WINDOW")
     assert message.kwargs["data"] == (32, [0, 1, 0, 0, 0])
 
@@ -230,7 +234,8 @@ def test_minimize_sends_hidden_state():
 
     connection.perform(MinimizeWindow(window="5"))
 
-    message = _message(window)
+    message = _message(display)
+    assert message.kwargs["window"] is window
     assert message.kwargs["client_type"] == display.atom("_NET_WM_STATE")
     assert message.kwargs["data"] == (
         32,
@@ -244,7 +249,9 @@ def test_maximize_sends_both_maximized_states():
 
     connection.perform(MaximizeWindow(window="5"))
 
-    data = _message(window).kwargs["data"]
+    message = _message(display)
+    assert message.kwargs["window"] is window
+    data = message.kwargs["data"]
     assert data == (
         32,
         [
@@ -257,18 +264,23 @@ def test_maximize_sends_both_maximized_states():
     )
 
 
-def test_move_and_resize_use_configure_window():
+def test_move_and_resize_use_net_moveresize_window():
     connection, display = _connection()
     window = _window(display, 5)
 
     connection.perform(MoveWindow(window="5", x=30, y=40))
     connection.perform(ResizeWindow(window="5", width=800, height=600))
 
-    assert window.configures == [
-        {"x": 30, "y": 40},
-        {"width": 800, "height": 600},
-    ]
-    assert window.events == []
+    move, resize = [event for event, _mask in display.root.events]
+    assert move.kwargs["window"] is window
+    assert move.kwargs["client_type"] == display.atom("_NET_MOVERESIZE_WINDOW")
+    # Source indication (application) | X | Y flags.
+    assert move.kwargs["data"] == (32, [0x1300, 30, 40, 0, 0])
+
+    assert resize.kwargs["window"] is window
+    assert resize.kwargs["client_type"] == display.atom("_NET_MOVERESIZE_WINDOW")
+    # Source indication (application) | width | height flags.
+    assert resize.kwargs["data"] == (32, [0x1C00, 0, 0, 800, 600])
     assert display.synced == 2
 
 
