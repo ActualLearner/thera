@@ -4,8 +4,9 @@
 //!   - start the Python Agent Backend as a bundled sidecar
 //!   - restart it if it dies (with backoff, so a broken backend cannot spin)
 //!   - stop it cleanly when Thera exits
-//!   - forward its stdout frames (JSON HudEvents / queue snapshots) to the
-//!     HUD channels; stderr and non-frame stdout go to the shell log only
+//!   - forward its stdout frames (JSON HudEvents / queue snapshots / chat
+//!     records) to the HUD channels; stderr and non-frame stdout go to the
+//!     shell log only
 //!
 //! The sidecar is declared in `tauri.conf.json` under `bundle.externalBin` as
 //! `binaries/thera-backend`. Tauri resolves the platform-specific file
@@ -23,7 +24,7 @@ use tauri_plugin_shell::ShellExt;
 use crate::hud;
 use crate::ipc::{
     parse_backend_frame, BackendCommand, BackendFrame, HudEvent, HudState, LineFramer,
-    QUEUE_EVENT_CHANNEL,
+    CHAT_EVENT_CHANNEL, QUEUE_EVENT_CHANNEL,
 };
 
 /// Sidecar program name, without the target-triple suffix.
@@ -176,11 +177,12 @@ impl Inner {
         }
         eprintln!("[thera-backend] {line}");
         // The backend speaks JSON lines on stdout: HudEvents (frozen
-        // contract) and (provisional) queue snapshots. Plain log lines go to
-        // the shell log only.
+        // contract), (provisional) queue snapshots, and chat/audit records.
+        // Plain log lines go to the shell log only.
         match parse_backend_frame(line) {
             Some(BackendFrame::Event(ev)) => hud::emit(&self.app, &ev),
             Some(BackendFrame::Queue(q)) => hud::emit_on(&self.app, QUEUE_EVENT_CHANNEL, &q),
+            Some(BackendFrame::Chat(c)) => hud::emit_on(&self.app, CHAT_EVENT_CHANNEL, &c),
             None => {}
         }
     }

@@ -11,6 +11,11 @@ Everything is injected (STT, planner, executor, emit, log), so the whole slice
 runs with fakes. Tier 2, memory, grounding, and the HUD UI are out of scope:
 failures are reported, not repaired, and HUD events are handed to `emit`.
 
+Ticket 15: the same slice also feeds an optional `ChatLog` (chat/audit record
+stream) at each decision point — transcript, plan, every completed step, and
+the turn verdict. The log is optional so the slice still runs without a HUD
+transport, and a dead transport can never change what the turn did.
+
 Trigger model (ticket 09): `handle_audio_source` is the default voice path —
 the injected `EndpointingController` (local VAD floor + classifier accelerator)
 decides when the utterance is over, then the existing STT -> plan -> execute
@@ -48,6 +53,7 @@ from thera.audio.endpointing import (
     EndpointedAudioSource,
     EndpointingController,
 )
+from thera.chatlog import ChatLog
 from thera.contracts import ActionSequence, HudEvent, HudState, StepResult
 from thera.execution.executor import ExecutionReport, Executor
 from thera.interrupts.barge_in import Abort, BargeInController, InterruptDecision, Steer
@@ -126,6 +132,7 @@ class Pipeline:
         min_confidence: float = DEFAULT_MIN_CONFIDENCE,
         endpointing: EndpointingController | None = None,
         barge_in: BargeInController | None = None,
+        chat: ChatLog | None = None,
         deferred_queue: DeferredQueue | None = None,
     ) -> None:
         if endpointing is not None and not callable(getattr(endpointing, "run", None)):
@@ -166,6 +173,9 @@ class Pipeline:
         self._endpointing = (
             endpointing if endpointing is not None else EndpointingController()
         )
+        # Ticket 15: the addressable chat/audit record stream. Optional so the
+        # slice still runs (and every existing test still holds) without it.
+        self._chat = chat
 
     # -- public API --------------------------------------------------------
 
@@ -194,6 +204,7 @@ class Pipeline:
         if endpoint.reason is EndpointReason.SOURCE_FAILED:
             detail = endpoint.detail or "audio source failed during the utterance"
             self._emit(HudEvent(state=HudState.STOPPED, detail=detail))
+            self._record_verdict(False, detail)
             return PipelineResult(
                 transcript="",
                 sequence=ActionSequence(steps=[]),
@@ -215,6 +226,7 @@ class Pipeline:
             capture_ms = (time.perf_counter() - capture_start) * 1000.0
             self._emit_latency("audio_capture", capture_ms, error=type(exc).__name__)
             self._emit(HudEvent(state=HudState.STOPPED, detail=str(exc)))
+            self._record_verdict(False, str(exc))
             return PipelineResult(
                 transcript="",
                 sequence=ActionSequence(steps=[]),
@@ -246,6 +258,7 @@ class Pipeline:
             self._emit_latency("stt", stt_ms, error=type(exc).__name__)
             # No escalation in ticket 1: report and stop.
             self._emit(HudEvent(state=HudState.STOPPED, detail=str(exc)))
+            self._record_verdict(False, str(exc))
             return self._drain(
                 PipelineResult(
                     transcript="",
@@ -270,6 +283,7 @@ class Pipeline:
         if not transcript.strip():
             detail = "no committed transcript — nothing to plan"
             self._emit(HudEvent(state=HudState.STOPPED, detail=detail))
+            self._record_verdict(False, detail)
             return self._drain(
                 PipelineResult(
                     transcript=transcript,
@@ -412,6 +426,7 @@ class Pipeline:
     def _run_turn(self, transcript: str, request_start: float) -> _TurnOutcome:
         """Plan and execute one transcript; emit its planning latency and HUD."""
         self._emit(HudEvent(state=HudState.LISTENING, transcript=transcript))
+        self._record_transcript(transcript)
 
         # 2. Tier-1 planning ----------------------------------------------
         plan_start = time.perf_counter()
@@ -422,6 +437,7 @@ class Pipeline:
             self._emit_latency("tier1_planning", planning_ms, error=type(exc).__name__)
             # No escalation in ticket 1: report and stop.
             self._emit(HudEvent(state=HudState.STOPPED, detail=str(exc)))
+            self._record_verdict(False, str(exc))
             return _TurnOutcome(
                 sequence=ActionSequence(steps=[]),
                 results=[],
@@ -434,6 +450,7 @@ class Pipeline:
             )
         planning_ms = (time.perf_counter() - plan_start) * 1000.0
         self._emit_latency("tier1_planning", planning_ms)
+        self._record_plan(sequence)
 
         # Tier 2 is deferred: an explicitly low-confidence guess stops here
         # instead of being dispatched to the OS (ADR-0001 escalation rule,
@@ -444,6 +461,7 @@ class Pipeline:
                 f"{self._min_confidence:.2f} — not dispatching"
             )
             self._emit(HudEvent(state=HudState.STOPPED, detail=detail))
+            self._record_verdict(False, detail)
             return _TurnOutcome(
                 sequence=sequence,
                 results=[],
@@ -463,6 +481,7 @@ class Pipeline:
         if report.aborted:
             detail = _abort_detail(interrupted)
             self._emit(HudEvent(state=HudState.STOPPED, detail=detail))
+            self._record_verdict(False, detail)
             return _TurnOutcome(
                 sequence=sequence,
                 results=report.results,
@@ -476,6 +495,7 @@ class Pipeline:
 
         if report.succeeded:
             self._emit(HudEvent(state=HudState.DONE))
+            self._record_verdict(True)
             error = None
         else:
             if report.results:
@@ -488,6 +508,7 @@ class Pipeline:
             else:
                 detail = "no steps ran"
             self._emit(HudEvent(state=HudState.STOPPED, detail=detail))
+            self._record_verdict(False, detail)
             error = detail
 
         return _TurnOutcome(
@@ -549,6 +570,12 @@ class Pipeline:
             if queue_started:
                 self._deferred_queue.sequence_finished()
 
+        # Every completed step becomes an addressable action record. The turn
+        # verdict is recorded by `_run_turn`, which alone knows whether this
+        # pass was interrupted, failed, or succeeded.
+        for index, result in enumerate(report.results):
+            self._record_action(index, total_steps, result)
+
         first_action_ms = (
             (first_action_box[0] - request_start) * 1000.0
             if first_action_box
@@ -557,6 +584,22 @@ class Pipeline:
         return report, first_action_ms, interrupted
 
     # -- internals ---------------------------------------------------------
+
+    def _record_transcript(self, text: str) -> None:
+        if self._chat is not None:
+            self._chat.transcript(text)
+
+    def _record_plan(self, sequence: ActionSequence) -> None:
+        if self._chat is not None:
+            self._chat.plan(sequence)
+
+    def _record_action(self, index: int, total: int, result: StepResult) -> None:
+        if self._chat is not None:
+            self._chat.action(index, total, result)
+
+    def _record_verdict(self, succeeded: bool, detail: str | None = None) -> None:
+        if self._chat is not None:
+            self._chat.verdict(succeeded, detail)
 
     def _emit_latency(self, stage: str, ms: float, **fields) -> None:
         emit_latency(stage, ms, sink=self._log, **fields)
