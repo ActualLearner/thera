@@ -218,6 +218,48 @@ def test_invalid_duration_is_no_evidence() -> None:
     assert controller.silence_s == pytest.approx(0.300)
 
 
+@pytest.mark.parametrize("garbage", [None, "x", {"speech": False}, 42])
+def test_malformed_frame_mid_stream_is_no_evidence(garbage) -> None:
+    """One garbage frame must not raise and must not stop the floor."""
+    controller = EndpointingController()
+    feed_silence(controller, 350.0)
+
+    decision = controller.feed_chunk(garbage)
+
+    assert decision.fired is False
+    assert decision.silence_s == pytest.approx(0.350)
+    assert feed_silence(controller, 50.0).reason is EndpointReason.VAD_FLOOR
+
+
+def test_garbage_frames_mixed_with_silence_still_reach_the_floor() -> None:
+    chunks = []
+    for _ in range(8):
+        chunks.append(None)  # unrecognized frame: no evidence
+        chunks.append(SpeechChunk(speech=False, duration_s=0.050))
+
+    decision = EndpointingController().run(FakeAudioSource(chunks))
+
+    assert decision.fired is True
+    assert decision.reason is EndpointReason.VAD_FLOOR, "no SOURCE_FAILED for bad frames"
+
+
+def test_all_garbage_source_never_raises_and_still_produces_a_hard_endpoint() -> None:
+    """Garbage-only frames are no evidence; the stream's end still fires.
+
+    They cannot advance the silence floor without fabricating silence, so a
+    finite garbage-only stream ends as SOURCE_ENDED — never SOURCE_FAILED and
+    never an exception. Garbage interleaved with real silence reaches the floor
+    (see the test above).
+    """
+    source = FakeAudioSource([None, "x", {"speech": False}, 42])
+
+    decision = EndpointingController().run(source)
+
+    assert decision.fired is True
+    assert decision.reason is EndpointReason.SOURCE_ENDED
+    assert decision.detail is None
+
+
 def test_clock_measures_chunk_gaps_when_duration_is_omitted() -> None:
     clock = FakeClock()
     controller = EndpointingController(clock=clock)
@@ -458,7 +500,8 @@ def test_source_failure_still_fires_a_hard_endpoint() -> None:
     assert "microphone unplugged" in (decision.detail or "")
 
 
-def test_source_failure_also_fires_when_the_classifier_is_dead() -> None:
+def test_source_failure_fires_without_consulting_the_classifier() -> None:
+    """The failure path is structurally classifier-free, not just dead-safe."""
     classifier = StubClassifier(raises=RuntimeError("classifier offline"))
     controller = EndpointingController(classifier)
 
@@ -468,6 +511,7 @@ def test_source_failure_also_fires_when_the_classifier_is_dead() -> None:
 
     assert decision.fired is True
     assert decision.reason is EndpointReason.SOURCE_FAILED
+    assert classifier.calls == [], "the failure path must never consult the classifier"
 
 
 def test_run_resets_state_between_turns() -> None:
@@ -564,6 +608,48 @@ def test_pipeline_audio_source_is_the_endpointing_trigger() -> None:
     assert planner.calls == ["open chrome"]
     assert source.audio_calls == 1
     assert len(controller.seen) == 1
+
+
+def test_pipeline_garbage_frames_do_not_escape_as_exceptions() -> None:
+    from thera.contracts import ActionSequence, Step
+    from thera.execution.executor import Executor
+    from thera.execution.pipeline import Pipeline
+
+    class SourceSTT:
+        def transcribe(self, audio: bytes) -> str:
+            return "open chrome"
+
+    class Planner:
+        def __init__(self) -> None:
+            self.calls = []
+
+        def plan(self, transcript, pc_profile=None):
+            self.calls.append(transcript)
+            return ActionSequence(steps=[Step("xdg-open", {"target": "chrome"})])
+
+    class Recorder:
+        def execute(self, step):
+            from thera.contracts import StepResult
+
+            return StepResult(step=step, exit_code=0)
+
+    planner = Planner()
+    chunks = [None, "x", {"speech": False}, 42]
+    chunks += [SpeechChunk(False, 0.050)] * 8
+    source = FakeAudioSource(chunks, audio=b"endpointed-pcm")
+    pipeline = Pipeline(
+        stt=SourceSTT(),
+        planner=planner,
+        executor=Executor(Recorder()),
+        endpointing=EndpointingController(clock=FakeClock()),
+    )
+
+    result = pipeline.handle_audio_source(source)
+
+    assert result.succeeded is True
+    assert result.endpoint is not None
+    assert result.endpoint.reason is EndpointReason.VAD_FLOOR
+    assert planner.calls == ["open chrome"]
 
 
 def test_pipeline_source_failure_stops_without_acting_on_truncated_audio() -> None:

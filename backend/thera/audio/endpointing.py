@@ -36,7 +36,10 @@ desktop session must add). The silence-accumulation policy, the floor, the
 accelerator, and every failure path are real and covered by injected feeds;
 no microphone or PCM analysis is exercised here. An *unclear* chunk is no
 evidence: it neither adds silence nor resets it. Corrupt durations are
-likewise discarded rather than guessed at.
+likewise discarded rather than guessed at. A frame that is not a
+:class:`SpeechChunk` at all is unrecognized and equally no evidence — a bad
+frame is a bad frame, not a dead source, and it can never raise out of the
+endpointing or pipeline path.
 
 Threading/blocking note: ``observe_partial`` is the only classifier call site.
 Feed partials from the STT consumer, not from the audio-chunk loop — the
@@ -192,10 +195,19 @@ class SilenceVad:
         self._last_chunk_at = None
 
     def observe(self, chunk: SpeechChunk) -> float:
-        """Apply one frame and return the updated verified-silence total."""
+        """Apply one frame and return the updated verified-silence total.
+
+        A misshapen frame (not a :class:`SpeechChunk` at all) is one bad frame,
+        not a dead source: it is no evidence, it neither adds silence nor
+        resets it, and the stream keeps accumulating toward the floor.
+        """
         now = self._clock()
         previous_at = self._last_chunk_at
         self._last_chunk_at = now
+
+        if not isinstance(chunk, SpeechChunk):
+            logger.warning("endpointing: ignoring unrecognized VAD frame %r", chunk)
+            return self._silence_s
 
         if chunk.speech is True:
             self._silence_s = 0.0
@@ -366,8 +378,11 @@ class EndpointingController:
         if self._fired is not None:
             return self._fired
 
+        # Read the flag defensively: a misshapen frame is no evidence, not a
+        # reason for endpointing (or the pipeline) to raise.
+        is_speech = isinstance(chunk, SpeechChunk) and chunk.speech is True
         silence_s = self._vad.observe(chunk)
-        if chunk.speech is True:
+        if is_speech:
             self._evidence = None
 
         if self._vad.floor_reached:
