@@ -17,6 +17,7 @@ from thera.chatlog import (
     RecordKind,
     TranscriptRecord,
     VerdictRecord,
+    VisionRecord,
     chat_frame,
     record_to_wire,
 )
@@ -255,6 +256,8 @@ def _wire_kind(record) -> str:
             return "action"
         case VerdictRecord():
             return "verdict"
+        case VisionRecord():
+            return "vision"
         case _:  # pragma: no cover - unreachable while the union is exhaustive
             assert_never(record)
 
@@ -273,18 +276,21 @@ def test_the_record_union_is_exhaustive_and_future_variants_crash():
             exit_code=0,
         ),
         VerdictRecord(id="d", timestamp=4.0, succeeded=True),
+        VisionRecord(id="e", timestamp=5.0, active=True, message="looking"),
     ]
     assert [_wire_kind(v) for v in variants] == [
         "transcript",
         "plan",
         "action",
         "verdict",
+        "vision",
     ]
     assert [record_to_wire(v)["kind"] for v in variants] == [
         "transcript",
         "plan",
         "action",
         "verdict",
+        "vision",
     ]
 
     class FutureRecord(ChatRecord):
