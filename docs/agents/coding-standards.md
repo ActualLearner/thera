@@ -4,6 +4,8 @@ Enforced-in-practice standards for this repo. **Every rule here has a concrete o
 
 Owner/doc: `docs/agents`. Companion to `docs/agents/agent-workflow.md` (the per-ticket process) and `CONTEXT.md` (vocabulary). Schema-library and mypy-strictness **selections** (not the rules themselves) live in ADRs as they're made, e.g. ADR-0008 candidate.
 
+Philosophical anchor: **The Pragmatic Programmer** (Hunt & Thomas) — DRY, orthogonality, design-by-contract, crash early, explicit state machines, tracer bullets. This file is that book's rules as *this repo* enforces them, with the originating incident next to every rule.
+
 ---
 
 ## A. The eight standing rules (enforced since tickets 2–9)
@@ -77,6 +79,33 @@ On top of the existing two-axes + A1–A8 checks, a reviewer must now:
 3. Confirm new decision-shaped data is a **tagged union with exhaustiveness evidence** (B3).
 4. Check mypy's **strictness level** for any touched module didn't drop (B1) — until ticket 17 lands the gate, this is a read-the-config check, not a run.
 5. **Docstring parity grep + hermeticity grep stay.** (A6/A2 — they catch the most.)
+
+---
+
+## B+. Crash-early, state machines, maintainability, dependencies (2026-10-20, second wave)
+
+### B5. Bad logic crashes; bad data degrades
+The **complement of A3**, and the Pragmatic Programmer's crash-early half. For every failure site, the design decides which side it's on:
+
+- **Data/external** failures — corrupt file, dead transport, garbage wire frame, unreadable profile — are A3: degrade with a labelled reason, never raise into app paths, never fabricate.
+- **Programmer/logic** violations — an impossible state transition, a broken internal invariant, a violated pre/postcondition of an internal call, a `match` reaching a case that "can't happen" outside the exhaustiveness proof — **crash immediately**. No defensive `try/except` around logic that is supposed to be correct, no fallback that hides a bug, no swallowing. A guard clause or assertion at a logic seam is *correct code*, not noise.
+
+If "is this data or logic?" feels unanswerable at a site, the state machine there is wrong — fix the model, not the guard.
+*Origin: 2026-10-20 user directive; A4 (constructor-misuse `ValueError` only) is the oldest shard of this rule in the repo.*
+
+### B6. Explicit finite state machines where applicable
+Any subsystem with modes or life-cycle stages holds its states as **explicit algebraic values** (per B3) with **one pure transition function** — `reduce(state, event, now) -> state`, no side effects inside transitions, side effects applied by the caller after the reduce returns. Impossible state combinations are made *unrepresentable by types*, not prevented at runtime by scattered booleans checked in six places. Existing in-repo exemplars: the HUD `(state, event, now)` reducer and the endpointing controller's fire-once state machine.
+*Origin: 2026-10-20 user directive; both exemplars predate the rule and shaped it.*
+
+### B7. Code explains itself; comments carry why, never what
+Maintainability comes from clear naming, small pure modules, and orthogonal seams — **not from comment volume**. Unclear code is *rewritten*, not annotated. Comments state only non-obvious *why*: decision ties (ADR/ticket references), units, traps discovered the hard way. They never narrate what the next line does. Docstrings remain the behavior contract (A6) — this rule is about not compensating for muddy *code* with prose.
+*Origin: 2026-10-20 user directive, consistent with A6 and the orthogonality tie-break in A8.*
+
+### B8. Dependencies: in-house when non-tedious
+Hand-roll what a strong engineer can hold in one head and own completely: decision logic, small state machines, well-defined small grammars (the EWMH/`wmctrl` parsers), policy tables. Reach for a dependency where *tedium* dominates and hand-correctness-by-review can't be had for free: HTTP/TLS stacks, JSON codec machinery, SQLite, cryptography, realtime DSP, broad schema-validation tooling.
+
+Concretely for the hackathon window: a dependency **wins by default over a tedious in-house build** — ship first; revisiting any specific dependency with an in-house replacement is a post-hackathon decision made with data. Two hard lines survive regardless: never hand-roll cryptography or security-critical parsing, and any dependency added must fit B1 (typed, mypy-clean).
+*Origin: 2026-10-20 user directive; A2's hermetic-seam style is what makes an in-house swap *possible* later (every seam is a boundary).*
 
 ---
 
