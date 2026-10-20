@@ -10,14 +10,30 @@ latency instruments the ticket exists to measure:
 Everything is injected (STT, planner, executor, emit, log), so the whole slice
 runs with fakes. Tier 2, memory, grounding, and the HUD UI are out of scope:
 failures are reported, not repaired, and HUD events are handed to `emit`.
+
+Trigger model (ticket 09): `handle_audio_source` is the default voice path —
+the injected `EndpointingController` (local VAD floor + classifier accelerator)
+decides when the utterance is over, then the existing STT -> plan -> execute
+slice runs on the captured audio. `handle_utterance` remains the manual /
+push-to-talk-release fallback for callers that already hold a complete blob;
+it is unchanged, so no existing flow breaks. The current non-streaming Parakeet
+seam yields no partials, so `handle_audio_source` exercises the VAD floor; the
+classifier accelerator is wired at the `EndpointingController` seam and tested
+there until streaming STT feeds it partials.
 """
 
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Protocol
 
+from thera.audio.endpointing import (
+    EndpointDecision,
+    EndpointReason,
+    EndpointedAudioSource,
+    EndpointingController,
+)
 from thera.contracts import ActionSequence, HudEvent, HudState, StepResult
 from thera.execution.executor import Executor
 from thera.latency import LatencyBreakdown, LogRecord, emit_latency
@@ -43,6 +59,9 @@ class PipelineResult:
     succeeded: bool
     latency: LatencyBreakdown
     error: str | None = None
+    #: Set only when the turn arrived through `handle_audio_source`. `None`
+    #: means a manual/push-to-talk-release utterance (no endpointing decision).
+    endpoint: EndpointDecision | None = None
 
 
 #: Below this sequence confidence the pipeline does not dispatch. Provisional
@@ -63,7 +82,13 @@ class Pipeline:
         log: Log | None = None,
         pc_profile: dict | None = None,
         min_confidence: float = DEFAULT_MIN_CONFIDENCE,
+        endpointing: EndpointingController | None = None,
     ) -> None:
+        if endpointing is not None and not callable(getattr(endpointing, "run", None)):
+            raise ValueError(
+                "endpointing must provide run(source), "
+                f"got {type(endpointing).__name__}"
+            )
         self._stt = stt
         self._planner = planner
         self._executor = executor
@@ -71,8 +96,76 @@ class Pipeline:
         self._log = log
         self._pc_profile = pc_profile
         self._min_confidence = min_confidence
+        # VAD-floor-only by default: conservative and classifier-free. Inject a
+        # controller with a classifier to enable the early-fire accelerator.
+        self._endpointing = (
+            endpointing if endpointing is not None else EndpointingController()
+        )
 
     # -- public API --------------------------------------------------------
+
+    def handle_audio_source(self, source: EndpointedAudioSource) -> PipelineResult:
+        """Default voice trigger: endpointing decides *when* the turn ends.
+
+        Consumes the source's VAD frames through the injected
+        `EndpointingController` (hard VAD floor, classifier accelerated), then
+        runs the unchanged STT -> plan -> execute slice on the audio captured
+        for that utterance. The endpoint decision is attached to the result.
+
+        Endpointing latency is deliberately not folded into `LatencyBreakdown`:
+        that breakdown still measures the transcript -> action budget, exactly
+        as `handle_utterance` always has.
+
+        A failed audio source is a **hard stop, not a transcript**: the endpoint
+        still fires (the caller never hangs), but the captured fragment is not
+        sent to STT/planning — acting on truncated speech would be worse than
+        doing nothing. An audio-retrieval failure after a clean endpoint is
+        handled the same way (HUD `stopped`). The endpoint decision is attached
+        to the result in every case.
+        """
+        endpoint = self._endpointing.run(source)
+        capture_start = time.perf_counter()
+
+        if endpoint.reason is EndpointReason.SOURCE_FAILED:
+            detail = endpoint.detail or "audio source failed during the utterance"
+            self._emit(HudEvent(state=HudState.STOPPED, detail=detail))
+            return PipelineResult(
+                transcript="",
+                sequence=ActionSequence(steps=[]),
+                results=[],
+                succeeded=False,
+                latency=LatencyBreakdown(
+                    stt_ms=0.0,
+                    planning_ms=0.0,
+                    first_action_ms=None,
+                    total_ms=(time.perf_counter() - capture_start) * 1000.0,
+                ),
+                error=detail,
+                endpoint=endpoint,
+            )
+
+        try:
+            audio = source.audio()
+        except Exception as exc:
+            capture_ms = (time.perf_counter() - capture_start) * 1000.0
+            self._emit_latency("audio_capture", capture_ms, error=type(exc).__name__)
+            self._emit(HudEvent(state=HudState.STOPPED, detail=str(exc)))
+            return PipelineResult(
+                transcript="",
+                sequence=ActionSequence(steps=[]),
+                results=[],
+                succeeded=False,
+                latency=LatencyBreakdown(
+                    stt_ms=0.0,
+                    planning_ms=0.0,
+                    first_action_ms=None,
+                    total_ms=(time.perf_counter() - capture_start) * 1000.0,
+                ),
+                error=str(exc),
+                endpoint=endpoint,
+            )
+
+        return replace(self.handle_utterance(audio), endpoint=endpoint)
 
     def handle_utterance(self, audio: bytes) -> PipelineResult:
         request_start = time.perf_counter()
