@@ -13,7 +13,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: echo "scaffold stage — tests land with implementation tickets"
+      - run: pip install -e '.[dev]'
+        working-directory: backend
+      - name: pytest
+        run: python -m pytest -q
+        working-directory: backend
+      - name: mypy (B1 gate, ADR-0008)
+        run: python -m mypy
+        working-directory: backend
 
   desktop:
     runs-on: ubuntu-latest
@@ -22,4 +29,4 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - run: echo "scaffold stage — build lands with implementation tickets"
+      - run: npm test

@@ -45,6 +45,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Protocol
 
+import msgspec
+
 from thera.contracts import InterruptLabel
 from thera.latency import emit_latency
 
@@ -122,6 +124,20 @@ class CompletenessVerdict:
     @property
     def degraded(self) -> bool:
         return self.degraded_reason is not None
+
+
+class _TypesafeResponse(msgspec.Struct, frozen=True):
+    """Schema type for the documented TypeSafe response body (B2 / ADR-0008).
+
+    The wire shape per the official API reference (fetched 2026-10-17) is
+    ``{model, answers: {<id>: Answer}, usage}``. This struct validates the one
+    thing the boundary guarantees — a JSON object carrying an ``answers``
+    object keyed by question id. Per-question answer *contents* stay with the
+    per-question validators, whose ``degraded_reason`` wording is test-pinned:
+    ADR-0008 §2 forbids a boundary conversion from rewriting those strings.
+    """
+
+    answers: dict[str, Any]
 
 
 class _HttpClient(Protocol):
@@ -375,23 +391,27 @@ class JevClassifierClient:
         """Pull the `answers` map out of the documented response shape.
 
         Returns the map, or a reason string when the body is corrupt/missing
-        data (degrade, never raise).
+        data (degrade, never raise). The schema type :class:`_TypesafeResponse`
+        is the single parsing authority at this trust boundary (B2/ADR-0008):
+        every structural failure maps onto the same labelled degradation the
+        isinstance chain produced — the wording is preserved verbatim.
         """
         try:
             payload = response.json()
         except Exception as exc:
             return f"classifier response is not valid JSON: {exc}"
-        if not isinstance(payload, dict):
-            return (
-                f"classifier response is not a JSON object: "
-                f"{type(payload).__name__}"
-            )
-        answers = payload.get("answers")
-        if not isinstance(answers, dict):
-            # A 200 without `answers` is a vendor-side contract break; the
-            # official shape always carries it.
+        try:
+            parsed = msgspec.convert(payload, _TypesafeResponse)
+        except (msgspec.ValidationError, msgspec.DecodeError):
+            if not isinstance(payload, dict):
+                return (
+                    f"classifier response is not a JSON object: "
+                    f"{type(payload).__name__}"
+                )
+            # A 200 without an `answers` object is a vendor-side contract
+            # break; the official shape always carries it.
             return "classifier response missing 'answers' map"
-        return answers
+        return parsed.answers
 
     def _parse_interrupt(
         self, answer: Any, evaluation_reason: str | None, latency_ms: float
