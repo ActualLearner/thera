@@ -125,9 +125,17 @@ class CompletenessVerdict:
 
 
 class _HttpClient(Protocol):
-    """The only piece of httpx we rely on — one `post` returning a response."""
+    """The only piece of httpx we rely on — one `post` with the keyword args
+    we actually send (keyword-only, matching httpx's real signature so the
+    default transport satisfies the protocol without a cast)."""
 
-    def post(self, url: str, **kwargs: Any) -> Any: ...
+    def post(
+        self,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        json: Any = None,
+    ) -> Any: ...
 
 
 class JevClassifierClient:

@@ -13,6 +13,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pytest
+from thera.contracts import Tool
 
 from thera.contracts import TIER1_TOOLS, ActionSequence, Episode, Step, StepResult
 from thera.memory.episodes import EpisodeStore
@@ -47,7 +48,7 @@ def _episode(
     transcript: str,
     timestamp: float,
     *,
-    tool: str = "bash",
+    tool: Tool = "bash",
     args: dict | None = None,
     results_ok: bool = True,
 ) -> Episode:

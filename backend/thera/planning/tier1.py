@@ -18,11 +18,11 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 import httpx
 
-from thera.contracts import TIER1_TOOLS, ActionSequence, Step
+from thera.contracts import TIER1_TOOLS, ActionSequence, Step, Tool
 from thera.memory.search import MemorySearchService
 
 #: Sensible default model alias. Nebius Token Factory resolves these; if the id
@@ -273,7 +273,11 @@ class Tier1Planner:
                 raise PlannerError(
                     "malformed step in model JSON: 'args' must be an object"
                 )
-            steps.append(Step(tool=tool, args=args))
+            # The Literal tool set is enforced downstream by
+            # validate_sequence; parse time only guarantees the value is a
+            # string, so this cast documents that contract split instead of
+            # adding a second, differently-worded rejection here.
+            steps.append(Step(tool=cast(Tool, tool), args=args))
 
         return ActionSequence(
             steps=steps,

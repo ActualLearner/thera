@@ -8,6 +8,8 @@ touches the network, the real ``~/.thera``, or wall time.
 
 from __future__ import annotations
 
+from typing import Any
+
 from thera.contracts import CapabilityProfile
 from thera.memory.capabilities import CapabilityStore, CapabilityService
 from thera.memory.probe import CapabilityProbe
@@ -29,7 +31,7 @@ class FakeClock:
 
 
 def _probe(calls: list[str], **backend_overrides) -> CapabilityProbe:
-    backends = dict(
+    backends: dict[str, Any] = dict(
         cdp_reachable=lambda app: False,
         canvas_probe=lambda app: False,
         a11y_available=lambda app: False,

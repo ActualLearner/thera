@@ -32,7 +32,7 @@ import threading
 import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Callable, ClassVar, Protocol, assert_never
+from typing import Any, Callable, ClassVar, Protocol, assert_never, final
 
 logger = logging.getLogger(__name__)
 
@@ -204,7 +204,7 @@ class X11Connection(Protocol):
 class X11CommandSink(Protocol):
     """What `LinuxController` needs from an injected X11 client."""
 
-    def perform(self, command: X11CommandRequest) -> "X11Attempt": ...
+    def perform(self, command: X11CommandRequest) -> "X11AttemptResult": ...
 
 
 # --------------------------------------------------------------------------
@@ -225,6 +225,7 @@ class X11Attempt:
 
 
 @dataclass(frozen=True)
+@final
 class X11Performed(X11Attempt):
     """The command was sent over the live connection."""
 
@@ -232,11 +233,17 @@ class X11Performed(X11Attempt):
 
 
 @dataclass(frozen=True)
+@final
 class X11Unavailable(X11Attempt):
     """The command was not performed; the caller must use the spawn path."""
 
     reason: str
     tag: ClassVar[X11AttemptTag] = X11AttemptTag.UNAVAILABLE
+
+
+#: What one command attempt can produce. The spawn fallback decision belongs
+#: to the caller (LinuxController), driven by the UNAVAILABLE variant (B3).
+X11AttemptResult = X11Performed | X11Unavailable
 
 
 # --------------------------------------------------------------------------
@@ -259,6 +266,7 @@ class X11State:
 
 
 @dataclass(frozen=True)
+@final
 class Disconnected(X11State):
     """No connection is open; the next use may open one."""
 
@@ -266,6 +274,7 @@ class Disconnected(X11State):
 
 
 @dataclass(frozen=True)
+@final
 class Connecting(X11State):
     """A connection is being opened."""
 
@@ -273,6 +282,7 @@ class Connecting(X11State):
 
 
 @dataclass(frozen=True)
+@final
 class Ready(X11State):
     """A live connection is available for commands."""
 
@@ -282,6 +292,7 @@ class Ready(X11State):
 
 
 @dataclass(frozen=True)
+@final
 class Dead(X11State):
     """The connection failed; all commands fall back until an explicit reset."""
 
@@ -299,11 +310,13 @@ class X11Event:
 
 
 @dataclass(frozen=True)
+@final
 class ConnectRequested(X11Event):
     """A caller wants a connection."""
 
 
 @dataclass(frozen=True)
+@final
 class ConnectionOpened(X11Event):
     """The opener returned a live connection."""
 
@@ -311,6 +324,7 @@ class ConnectionOpened(X11Event):
 
 
 @dataclass(frozen=True)
+@final
 class ConnectionFailed(X11Event):
     """Opening the connection failed."""
 
@@ -318,6 +332,7 @@ class ConnectionFailed(X11Event):
 
 
 @dataclass(frozen=True)
+@final
 class ConnectionLost(X11Event):
     """A command failed because the connection is gone."""
 
@@ -325,11 +340,13 @@ class ConnectionLost(X11Event):
 
 
 @dataclass(frozen=True)
+@final
 class CloseRequested(X11Event):
     """The owner is shutting the connection down."""
 
 
 @dataclass(frozen=True)
+@final
 class ResetRequested(X11Event):
     """Allow a new connection attempt after the pool went Dead."""
 
@@ -374,8 +391,15 @@ def reduce(state: X11Lifecycle, event: X11EventType, now: float) -> X11Lifecycle
         case (Dead(), CloseRequested()):
             return Disconnected()
 
-        case _ as unreachable:
-            assert_never(unreachable)
+        case _:
+            # Not every (state, event) pair is valid; the invalid pairs are the
+            # pool's internal invariant violations (B5), not data, so they
+            # crash here explicitly. A tuple pattern cannot be proven
+            # exhaustive by mypy (mypy#13925), so assert_never is the wrong
+            # tool at this site — the explicit raise is the honest form.
+            raise AssertionError(
+                f"impossible X11 lifecycle pair: {state!r} + {event!r}"
+            )
 
 
 # --------------------------------------------------------------------------

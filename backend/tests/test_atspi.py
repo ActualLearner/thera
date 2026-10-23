@@ -17,6 +17,7 @@ import logging
 from typing import get_args
 
 import pytest
+from thera.grounding.cdp import CdpError
 
 from thera.contracts import CapabilityProfile, GroundingMethod
 from thera.grounding import atspi
@@ -113,7 +114,7 @@ def _client(
     return AtspiClient(access, probe=probe, timeout_ms=timeout_ms), access
 
 
-_EMPTY_CDP_RESPONSES = {
+_EMPTY_CDP_RESPONSES: dict[str, "str | CdpError"] = {
     "Runtime.evaluate": '{"result": {"type": "undefined"}}',
     "Accessibility.getFullAXTree": '{"nodes": []}',
 }
@@ -211,7 +212,7 @@ def test_a_future_lookup_variant_reaches_assert_never_loudly():
         pass
 
     with pytest.raises(AssertionError):
-        describe_lookup(FutureLookup())  # type: ignore[arg-type]
+        describe_lookup(FutureLookup())
 
 
 def test_a_future_capability_variant_reaches_assert_never_loudly():
@@ -219,7 +220,7 @@ def test_a_future_capability_variant_reaches_assert_never_loudly():
         pass
 
     with pytest.raises(AssertionError):
-        describe_capability(FutureCapability())  # type: ignore[arg-type]
+        describe_capability(FutureCapability())
 
 
 # --------------------------------------------------------------------------
@@ -424,7 +425,7 @@ def test_client_capability_converts_a_raising_probe():
 
 
 def test_client_capability_converts_a_wrong_shaped_probe_result():
-    client, _ = _client(probe=lambda: {"available": True})  # type: ignore[arg-type,return-value]
+    client, _ = _client(probe=lambda: {"available": True})
     capability = client.capability()
     assert isinstance(capability, AtspiProbeError)
     assert "dict" in capability.reason
@@ -432,7 +433,7 @@ def test_client_capability_converts_a_wrong_shaped_probe_result():
 
 def test_client_rejects_a_non_callable_probe_at_construction():
     with pytest.raises(ValueError):
-        AtspiClient(FakeAccess(), probe=AtspiAvailable())  # type: ignore[arg-type]
+        AtspiClient(FakeAccess(), probe=AtspiAvailable())
 
 
 def test_client_rejects_a_non_positive_timeout_at_construction():

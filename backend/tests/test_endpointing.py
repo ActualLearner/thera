@@ -232,7 +232,7 @@ def test_malformed_frame_mid_stream_is_no_evidence(garbage) -> None:
 
 
 def test_garbage_frames_mixed_with_silence_still_reach_the_floor() -> None:
-    chunks = []
+    chunks: list[object] = []
     for _ in range(8):
         chunks.append(None)  # unrecognized frame: no evidence
         chunks.append(SpeechChunk(speech=False, duration_s=0.050))
@@ -546,12 +546,12 @@ def test_invalid_accelerator_raises(accelerator) -> None:
 
 def test_classifier_without_is_complete_raises() -> None:
     with pytest.raises(ValueError):
-        EndpointingController(object())
+        EndpointingController(object())  # type: ignore[arg-type]
 
 
 def test_non_callable_clock_raises() -> None:
     with pytest.raises(ValueError):
-        EndpointingController(clock=42)
+        EndpointingController(clock=42)  # type: ignore[arg-type]
 
 
 # --------------------------------------------------------------------------
@@ -571,7 +571,7 @@ def test_pipeline_audio_source_is_the_endpointing_trigger() -> None:
 
     class Recorder:
         def __init__(self) -> None:
-            self.seen = []
+            self.seen: list[Step] = []
 
         def execute(self, step):
             from thera.contracts import StepResult
@@ -581,7 +581,7 @@ def test_pipeline_audio_source_is_the_endpointing_trigger() -> None:
 
     class Planner:
         def __init__(self) -> None:
-            self.calls = []
+            self.calls: list[str] = []
 
         def plan(self, transcript, pc_profile=None):
             self.calls.append(transcript)
@@ -621,7 +621,7 @@ def test_pipeline_garbage_frames_do_not_escape_as_exceptions() -> None:
 
     class Planner:
         def __init__(self) -> None:
-            self.calls = []
+            self.calls: list[str] = []
 
         def plan(self, transcript, pc_profile=None):
             self.calls.append(transcript)
@@ -634,7 +634,7 @@ def test_pipeline_garbage_frames_do_not_escape_as_exceptions() -> None:
             return StepResult(step=step, exit_code=0)
 
     planner = Planner()
-    chunks = [None, "x", {"speech": False}, 42]
+    chunks: list[object] = [None, "x", {"speech": False}, 42]
     chunks += [SpeechChunk(False, 0.050)] * 8
     source = FakeAudioSource(chunks, audio=b"endpointed-pcm")
     pipeline = Pipeline(
@@ -670,7 +670,7 @@ def test_pipeline_source_failure_stops_without_acting_on_truncated_audio() -> No
         def execute(self, step):  # pragma: no cover
             raise AssertionError("truncated audio must not reach the OS")
 
-    events = []
+    events: list = []  # HudEvents, appended by the emit seam
     source = ExplodingSource([SpeechChunk(True, 0.050)], OSError("capture died"))
     pipeline = Pipeline(
         stt=SourceSTT(),
@@ -683,6 +683,7 @@ def test_pipeline_source_failure_stops_without_acting_on_truncated_audio() -> No
     result = pipeline.handle_audio_source(source)
 
     assert result.succeeded is False
+    assert result.endpoint is not None
     assert result.endpoint.reason is EndpointReason.SOURCE_FAILED
     assert "capture died" in (result.error or "")
     assert result.sequence == ActionSequence(steps=[])
@@ -706,7 +707,7 @@ def test_pipeline_reports_an_audio_retrieval_failure_without_raising() -> None:
         def execute(self, step):  # pragma: no cover
             raise AssertionError("executor must not run without audio")
 
-    events = []
+    events: list = []  # HudEvents, appended by the emit seam
     source = FakeAudioSource(
         [SpeechChunk(True, 0.050)] + [SpeechChunk(False, 0.050)] * 8,
         audio_error=OSError("audio buffer unavailable"),
@@ -724,6 +725,7 @@ def test_pipeline_reports_an_audio_retrieval_failure_without_raising() -> None:
     assert result.succeeded is False
     assert "audio buffer unavailable" in (result.error or "")
     assert result.sequence == ActionSequence(steps=[])
+    assert result.endpoint is not None
     assert result.endpoint.fired is True
     assert events[-1].state.value == "stopped"
 
@@ -776,5 +778,5 @@ def test_pipeline_rejects_a_malformed_endpointing_controller() -> None:
             stt=FakeSTT(),
             planner=Planner(),
             executor=Executor(Recorder()),
-            endpointing=object(),
+            endpointing=object(),  # type: ignore[arg-type]
         )

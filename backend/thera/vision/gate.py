@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import Callable, cast
 
 from thera.contracts import CapabilityProfile, GroundingResult
 from thera.settings import SaveResult, SettingsValues
@@ -190,7 +191,8 @@ def enable_vision(store: object) -> VisionEnableResult:
             "store must provide a callable set(field, value) method, "
             f"got {type(store).__name__}"
         )
-    save = store.set("vision_toggle", True)
+    setter = cast(Callable[[str, bool], SaveResult], getattr(store, "set"))
+    save = setter("vision_toggle", True)
     return VisionEnableResult(save=save)
 
 

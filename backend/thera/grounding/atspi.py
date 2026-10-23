@@ -37,7 +37,7 @@ import re
 import time
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import Callable, ClassVar, Protocol, assert_never
+from typing import Any, Callable, ClassVar, Protocol, assert_never
 
 from thera.grounding.ewmh import is_plausible_point, is_plausible_window_geometry
 
@@ -421,6 +421,14 @@ def probe_pyatspi() -> AtspiCapabilityResult:
 # --------------------------------------------------------------------------
 
 
+# The pyatspi surface is duck-typed on purpose: the real bindings and the
+# in-process fake (A2) both drive this adapter, and a Protocol would
+# over-specify a third-party module this repo does not own. These aliases are
+# the documented, reviewed `Any` exceptions (B1 / ADR-0008 §1).
+_AtspiModule = Any
+_AtspiAccessible = Any
+
+
 class PyatspiAccess:
     """Read-only tree reader over ``pyatspi``.
 
@@ -437,7 +445,7 @@ class PyatspiAccess:
     def __init__(
         self,
         *,
-        module: object | None = None,
+        module: _AtspiModule | None = None,
         clock: Callable[[], float] = time.monotonic,
         max_depth: int = DEFAULT_MAX_DEPTH,
         max_nodes: int = DEFAULT_MAX_NODES,
@@ -469,7 +477,7 @@ class PyatspiAccess:
         return self._walk(pyatspi, frame, depth=0, deadline=deadline, budget=budget)
 
     @staticmethod
-    def _import_pyatspi() -> object:
+    def _import_pyatspi() -> _AtspiModule:
         try:
             import pyatspi
         except Exception as exc:  # noqa: BLE001 - ImportError and friends
@@ -477,8 +485,8 @@ class PyatspiAccess:
         return pyatspi
 
     def _find_frame(
-        self, pyatspi: object, window_hint: str | None, *, deadline: float
-    ) -> object | None:
+        self, pyatspi: _AtspiModule, window_hint: str | None, *, deadline: float
+    ) -> _AtspiAccessible | None:
         desktop = pyatspi.Registry.getDesktop(0)
         needle = window_hint.casefold() if window_hint else None
         for app in self._children(desktop, limit=self._max_nodes):
@@ -500,8 +508,8 @@ class PyatspiAccess:
 
     def _walk(
         self,
-        pyatspi: object,
-        accessible: object,
+        pyatspi: _AtspiModule,
+        accessible: _AtspiAccessible,
         *,
         depth: int,
         deadline: float,
@@ -528,7 +536,7 @@ class PyatspiAccess:
             )
         return replace(node, children=tuple(children))
 
-    def _node(self, pyatspi: object, accessible: object) -> AtspiNode:
+    def _node(self, pyatspi: _AtspiModule, accessible: _AtspiAccessible) -> AtspiNode:
         states: set[str] = set()
         state = self._call(accessible, "getState")
         if state is not None:
@@ -557,13 +565,15 @@ class PyatspiAccess:
         )
 
     @staticmethod
-    def _children(accessible: object, *, limit: int) -> list[object]:
+    def _children(
+        accessible: _AtspiAccessible, *, limit: int
+    ) -> list[_AtspiAccessible]:
         """Readable children of ``accessible``; a corrupt child is skipped.
 
         ``limit`` caps a corrupt/absurd ``childCount`` so a bad tree cannot spin
         the walk: unreadable data claims nothing, it does not hang the action.
         """
-        children: list[object] = []
+        children: list[_AtspiAccessible] = []
         try:
             count = int(accessible.childCount)
         except Exception:  # noqa: BLE001
@@ -576,7 +586,7 @@ class PyatspiAccess:
         return children
 
     @staticmethod
-    def _name(accessible: object) -> str:
+    def _name(accessible: _AtspiAccessible) -> str:
         try:
             name = accessible.name
         except Exception:  # noqa: BLE001
@@ -584,12 +594,14 @@ class PyatspiAccess:
         return name if isinstance(name, str) else ""
 
     @staticmethod
-    def _role(accessible: object) -> str:
+    def _role(accessible: _AtspiAccessible) -> str:
         role = PyatspiAccess._call(accessible, "getRoleName")
         return role if isinstance(role, str) else ""
 
     @staticmethod
-    def _call(accessible: object, method: str) -> object | None:
+    def _call(
+        accessible: _AtspiAccessible, method: str
+    ) -> _AtspiAccessible | None:
         try:
             return getattr(accessible, method)()
         except Exception:  # noqa: BLE001 - missing interface is normal
@@ -597,7 +609,7 @@ class PyatspiAccess:
 
     @staticmethod
     def _extents(
-        pyatspi: object, accessible: object
+        pyatspi: _AtspiModule, accessible: _AtspiAccessible
     ) -> tuple[int | None, int | None, int | None, int | None]:
         component = PyatspiAccess._call(accessible, "queryComponent")
         if component is None:

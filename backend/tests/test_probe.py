@@ -9,6 +9,7 @@ with no browser, no a11y bus, and no GPU.
 from __future__ import annotations
 
 import pytest
+from typing import Any
 
 from thera.memory.probe import (
     CapabilityProbe,
@@ -19,7 +20,7 @@ from thera.memory.probe import (
 
 def _probe(**overrides) -> CapabilityProbe:
     """A probe with every rung stubbed to 'available' unless overridden."""
-    defaults = dict(
+    defaults: dict[str, Any] = dict(
         cdp_reachable=lambda app: True,
         dom_selector_ok=lambda app: True,
         a11y_available=lambda app: True,

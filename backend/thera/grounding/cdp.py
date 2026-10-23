@@ -129,7 +129,7 @@ class WebSocketTransport:
 
     def __init__(self, websocket_url: str, *, timeout: float = 5.0) -> None:
         try:
-            import websocket  # type: ignore
+            import websocket
         except ImportError as exc:  # pragma: no cover - only when really used
             raise CdpError(
                 "the CDP grounding rung needs the `websocket-client` package; "

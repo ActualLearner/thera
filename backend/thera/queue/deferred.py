@@ -38,7 +38,7 @@ import json
 import threading
 import time
 from dataclasses import dataclass, replace
-from typing import Callable, assert_never
+from typing import Callable, assert_never, final
 
 #: ADR-0003: FIFO, in-memory, max five for the hackathon.
 QUEUE_LIMIT = 5
@@ -223,6 +223,12 @@ QueueOutcome = (
     | NoChange
 )
 
+#: What ``DeferredQueue.take_pending`` can return: the FSM's TakeNext arm
+#: produces exactly these two outcomes (anything else is an impossible pair
+#: that crashes in reduce), so the Pipeline's drain loop can match
+#: exhaustively (B3).
+TakePendingResult = Dequeued | NothingQueued
+
 
 @dataclass(frozen=True)
 class QueueTransition:
@@ -261,39 +267,46 @@ def reduce(state: QueueState, event: QueueEvent, now: float) -> QueueTransition:
     bad data. User data — blank goals, overflow, unknown cancel ids — degrades
     through the labelled outcomes instead.
     """
-    match (state, event):
-        case (Idle(), GoalSaid(goal=goal, goal_id=goal_id)):
-            return _on_goal(state, goal, goal_id, now)
-        case (Executing(), GoalSaid(goal=goal, goal_id=goal_id)):
-            return _on_goal(state, goal, goal_id, now)
+    match state:
+        case Idle():
+            match event:
+                case GoalSaid(goal=goal, goal_id=goal_id):
+                    return _on_goal(state, goal, goal_id, now)
+                case SequenceStarted():
+                    return QueueTransition(Executing(goals=state.goals), NoChange())
+                case SequenceFinished():
+                    raise AssertionError("a sequence finished while none was running")
+                case TakeNext():
+                    goals = state.goals
+                    if not goals:
+                        return QueueTransition(state, NothingQueued())
+                    head, *rest = goals
+                    return QueueTransition(
+                        Idle(goals=tuple(rest)), Dequeued(head), changed=True
+                    )
+                case CancelGoal(goal_id=goal_id, source=source):
+                    return _cancel(state, goal_id, source)
+                case CancelLast(source=source):
+                    return _cancel_last(state, source)
+                case _ as unreachable:
+                    assert_never(unreachable)
 
-        case (Idle(), SequenceStarted()):
-            return QueueTransition(Executing(goals=state.goals), NoChange())
-        case (Executing(), SequenceStarted()):
-            raise AssertionError("a sequence started while one was already running")
-
-        case (Idle(), SequenceFinished()):
-            raise AssertionError("a sequence finished while none was running")
-        case (Executing(), SequenceFinished()):
-            return QueueTransition(Idle(goals=state.goals), NoChange())
-
-        case (Idle(goals=goals), TakeNext()):
-            if not goals:
-                return QueueTransition(state, NothingQueued())
-            head, *rest = goals
-            return QueueTransition(Idle(goals=tuple(rest)), Dequeued(head), changed=True)
-        case (Executing(), TakeNext()):
-            raise AssertionError("cannot drain the queue while a sequence is running")
-
-        case (Idle(), CancelGoal(goal_id=goal_id, source=source)):
-            return _cancel(state, goal_id, source)
-        case (Executing(), CancelGoal(goal_id=goal_id, source=source)):
-            return _cancel(state, goal_id, source)
-
-        case (Idle(), CancelLast(source=source)):
-            return _cancel_last(state, source)
-        case (Executing(), CancelLast(source=source)):
-            return _cancel_last(state, source)
+        case Executing():
+            match event:
+                case GoalSaid(goal=goal, goal_id=goal_id):
+                    return _on_goal(state, goal, goal_id, now)
+                case SequenceStarted():
+                    raise AssertionError("a sequence started while one was already running")
+                case SequenceFinished():
+                    return QueueTransition(Idle(goals=state.goals), NoChange())
+                case TakeNext():
+                    raise AssertionError("cannot drain the queue while a sequence is running")
+                case CancelGoal(goal_id=goal_id, source=source):
+                    return _cancel(state, goal_id, source)
+                case CancelLast(source=source):
+                    return _cancel_last(state, source)
+                case _ as unreachable:
+                    assert_never(unreachable)
 
         case _ as unreachable:
             assert_never(unreachable)
@@ -544,9 +557,17 @@ class DeferredQueue:
         """Close the Pipeline's ActionSequence; pending goals stay FIFO."""
         return self._apply(SequenceFinished())
 
-    def take_pending(self) -> QueueOutcome:
-        """Pop the next goal for the Pipeline to invoke; caller applies it."""
-        return self._apply(TakeNext())
+    def take_pending(self) -> TakePendingResult:
+        """Pop the next goal for the Pipeline to invoke; caller applies it.
+
+        The FSM's TakeNext arm produces exactly Dequeued or NothingQueued;
+        anything else is an impossible pair that crashes in reduce (B5). The
+        narrowed return type is what makes the Pipeline's drain loop
+        exhaustively matchable (B3).
+        """
+        outcome = self._apply(TakeNext())
+        assert isinstance(outcome, (Dequeued, NothingQueued))
+        return outcome
 
     def cancel(self, goal_id: str) -> QueueOutcome:
         """HUD click path: remove by backend-assigned id."""

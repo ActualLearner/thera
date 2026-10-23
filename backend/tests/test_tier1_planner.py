@@ -95,7 +95,7 @@ def test_screenshot_is_rejected_by_validation():
 def test_unknown_tool_is_rejected_by_validation():
     from thera.contracts import ActionSequence, Step
 
-    seq = ActionSequence(steps=[Step("format_disk", {})])  # type: ignore[arg-type]
+    seq = ActionSequence(steps=[Step("format_disk", {})])
     with pytest.raises(PlannerError):
         validate_sequence(seq)
 

@@ -16,6 +16,9 @@ from __future__ import annotations
 import json
 import logging
 import math
+from typing import Any, cast
+
+import httpx
 
 import pytest
 
@@ -56,7 +59,7 @@ class FakeResponse:
 class FakeHttpClient:
     """The seam that keeps tests network-free."""
 
-    def __init__(self, response: FakeResponse | Exception) -> None:
+    def __init__(self, response: FakeResponse | Exception | None) -> None:
         self.response = response
         self.calls: list[dict] = []
 
@@ -115,13 +118,19 @@ def _answers_response(**answers: dict) -> FakeResponse:
     )
 
 
+def _transport(client: JevClassifierClient) -> httpx.Client:
+    """The built transport is a real httpx.Client; the `_HttpClient` protocol
+    deliberately hides timeout/close, which these tests assert on."""
+    return cast(httpx.Client, client._http)
+
+
 def _client(
     response: FakeResponse | Exception | None = None,
     api_key: str = "test-key",
     http_client: FakeHttpClient | None = None,
     **kwargs,
 ) -> JevClassifierClient:
-    defaults: dict = {
+    defaults: dict[str, Any] = {
         "http_client": http_client if http_client is not None else FakeHttpClient(response),
         "clock": FakeClock(),
         "api_key": api_key,
@@ -238,20 +247,20 @@ def test_custom_timeout_reaches_the_real_transport() -> None:
     client = JevClassifierClient(timeout=5.0, api_key="k")
     try:
         assert client.timeout == 5.0
-        assert client._http.timeout.connect == pytest.approx(5.0)
+        assert _transport(client).timeout.connect == pytest.approx(5.0)
     finally:
-        client._http.close()
+        _transport(client).close()
 
 
 def test_default_timeout_is_the_documented_cap() -> None:
     """Without a custom value the built transport carries the 2s cap."""
     client = JevClassifierClient(api_key="k")
     try:
-        assert client._http.timeout.connect == pytest.approx(
+        assert _transport(client).timeout.connect == pytest.approx(
             DEFAULT_CLASSIFIER_TIMEOUT_S
         )
     finally:
-        client._http.close()
+        _transport(client).close()
 
 
 def test_all_timeout_fields_follow_the_custom_value() -> None:
@@ -259,9 +268,9 @@ def test_all_timeout_fields_follow_the_custom_value() -> None:
     client = JevClassifierClient(timeout=1.5, api_key="k")
     try:
         for field in ("connect", "read", "write", "pool"):
-            assert getattr(client._http.timeout, field) == pytest.approx(1.5)
+            assert getattr(_transport(client).timeout, field) == pytest.approx(1.5)
     finally:
-        client._http.close()
+        _transport(client).close()
 
 
 # --------------------------------------------------------------------------
@@ -329,6 +338,7 @@ def test_degraded_reason_is_recorded_on_the_verdict() -> None:
     client = _client(_answers_response(interrupt=_choice_answer("wat")))
     verdict = client.classify_interrupt_detailed("stop")
     assert verdict.degraded is True
+    assert verdict.degraded_reason is not None
     assert "unknown interrupt choice" in verdict.degraded_reason
 
 
@@ -348,6 +358,7 @@ def test_key_missing_degrades_not_raises(monkeypatch) -> None:
     assert client.classify_interrupt("stop") is InterruptLabel.IGNORE
     assert client.is_complete("open you") is False
     verdict = client.classify_interrupt_detailed("stop")
+    assert verdict.degraded_reason is not None
     assert "TYPESAFE_API_KEY is not set" in verdict.degraded_reason
 
 
@@ -419,7 +430,7 @@ def test_bad_threshold_raises() -> None:
 
 def test_non_string_api_key_raises() -> None:
     with pytest.raises(ValueError):
-        JevClassifierClient(api_key=123)
+        JevClassifierClient(api_key=cast(str, 123))  # deliberately the wrong type
 
 
 def test_unknown_question_key_raises_value_error() -> None:

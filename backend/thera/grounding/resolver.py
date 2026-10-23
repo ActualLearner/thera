@@ -194,8 +194,13 @@ class Resolver:
         claims nothing: we return `None` so the full waterfall runs. This keeps
         the "no machine failure escapes `resolve`" contract.
         """
+        # Only resolve()'s capability-first path calls this, and only after
+        # checking `self._capabilities is not None` (B5: caller invariant,
+        # asserted here so the optional source narrows).
+        capabilities = self._capabilities
+        assert capabilities is not None
         try:
-            result = self._capabilities(app)
+            result = capabilities(app)
         except Exception:  # noqa: BLE001 - corrupt capability data claims nothing
             return None
         if result is None or isinstance(result, CapabilityProfile):
