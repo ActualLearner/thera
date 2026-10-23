@@ -282,11 +282,17 @@ class EpisodeStore:
         roll from a stale prior.
         """
 
+        summarizer = self._summarizer
+        # _schedule_summary only schedules this hook when a summarizer exists;
+        # the closure captures the narrowed callable instead of re-reading the
+        # Optional attribute (B5: caller invariant, asserted here).
+        assert summarizer is not None
+
         def refresh() -> None:
             with self._summary_lock:
                 try:
                     digest = self._summary_digest(self.compact_summary(), window)
-                    text = self._summarizer(digest)
+                    text = summarizer(digest)
                     if isinstance(text, str) and text.strip():
                         self._write_summary(text)
                 except Exception:

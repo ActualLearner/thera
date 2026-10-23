@@ -63,7 +63,12 @@ from thera.chatlog import ChatLog
 from thera.contracts import ActionSequence, HudEvent, HudState, StepResult
 from thera.execution.executor import ExecutionReport, Executor
 from thera.grounding.warm import WarmSink
-from thera.interrupts.barge_in import Abort, BargeInController, InterruptDecision, Steer
+from thera.interrupts.barge_in import (
+    Abort,
+    BargeInController,
+    StoppingDecision,
+    Steer,
+)
 from thera.latency import LatencyBreakdown, LogRecord, emit_latency
 from thera.queue.deferred import DeferredQueue, Dequeued, NothingQueued
 
@@ -94,7 +99,7 @@ class PipelineResult:
     #: The abort/steer decision that changed this turn (ticket 10), or None.
     #: Enqueue/ignore decisions are not terminal and are reported through the
     #: barge-in controller's queue seam/telemetry instead.
-    interrupt: InterruptDecision | None = None
+    interrupt: StoppingDecision | None = None
     #: Goals auto-invoked after this turn from the ticket-11 Deferred Queue,
     #: in FIFO order. Empty when no queue is attached or nothing was queued.
     drained: tuple["PipelineResult", ...] = ()
@@ -110,7 +115,7 @@ class _TurnOutcome:
     error: str | None
     planning_ms: float
     first_action_ms: float | None
-    interrupt: InterruptDecision | None
+    interrupt: StoppingDecision | None
     aborted: bool
 
 
@@ -544,7 +549,7 @@ class Pipeline:
 
     def _execute_sequence(
         self, sequence: ActionSequence, request_start: float
-    ) -> tuple[ExecutionReport, float | None, InterruptDecision | None]:
+    ) -> tuple[ExecutionReport, float | None, StoppingDecision | None]:
         """Execute one sequence, bracketed by the barge-in and queue lifecycles."""
         # `first_action` measures from request start to first dispatch, so it
         # captures the whole pre-action budget (STT + planning + overhead).
@@ -569,7 +574,7 @@ class Pipeline:
 
         # The Deferred Queue's Executing mode spans exactly the ActionSequence,
         # so barge-in Enqueues land while it is armed and drain after it ends.
-        if queue_started:
+        if self._deferred_queue is not None:
             self._deferred_queue.sequence_started()
         if self._barge_in is not None:
             self._barge_in.execution_started()
@@ -584,10 +589,12 @@ class Pipeline:
                 # Never leave the interrupt FSM armed after a run, even if a
                 # controller ever raises.
                 interrupted = (
-                    self._barge_in.execution_completed() if barge_in_started else None
+                    self._barge_in.execution_completed()
+                    if self._barge_in is not None
+                    else None
                 )
         finally:
-            if queue_started:
+            if self._deferred_queue is not None:
                 self._deferred_queue.sequence_finished()
 
         # Every completed step becomes an addressable action record. The turn
@@ -625,7 +632,7 @@ class Pipeline:
         emit_latency(stage, ms, sink=self._log, **fields)
 
 
-def _abort_detail(interrupted: InterruptDecision | None) -> str:
+def _abort_detail(interrupted: StoppingDecision | None) -> str:
     match interrupted:
         case Abort():
             return "aborted by user"

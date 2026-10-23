@@ -7,6 +7,8 @@ path can fabricate a transcript/action it did not receive.
 
 from __future__ import annotations
 
+from typing import Any
+
 from thera.audio.endpointing import EndpointReason, SpeechChunk
 from thera.chatlog import (
     ActionRecord,
@@ -100,7 +102,9 @@ def _pipeline(
     min_confidence: float | None = None,
 ) -> tuple[Pipeline, ChatLog]:
     log = chat if chat is not None else ChatLog()
-    kwargs = {"min_confidence": min_confidence} if min_confidence is not None else {}
+    kwargs: dict[str, Any] = (
+        {"min_confidence": min_confidence} if min_confidence is not None else {}
+    )
     pipeline = Pipeline(
         stt=FakeSTT(transcript),
         planner=StubPlanner(sequence),

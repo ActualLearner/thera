@@ -38,7 +38,7 @@ import math
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable, ClassVar, Protocol, assert_never, cast
+from typing import Callable, ClassVar, Protocol, assert_never, cast, final
 
 from thera.classifier.jev_client import InterruptVerdict
 from thera.contracts import InterruptLabel
@@ -71,6 +71,7 @@ class InterruptDecision:
 
 
 @dataclass(frozen=True)
+@final
 class Abort(InterruptDecision):
     """Cancel the in-flight sequence immediately. No undo."""
 
@@ -78,6 +79,7 @@ class Abort(InterruptDecision):
 
 
 @dataclass(frozen=True)
+@final
 class Steer(InterruptDecision):
     """Abort the current step, then replan from the new transcript."""
 
@@ -85,6 +87,7 @@ class Steer(InterruptDecision):
 
 
 @dataclass(frozen=True)
+@final
 class Enqueue(InterruptDecision):
     """Queue the utterance for after the current sequence (ticket 11 seam)."""
 
@@ -92,10 +95,24 @@ class Enqueue(InterruptDecision):
 
 
 @dataclass(frozen=True)
+@final
 class Ignore(InterruptDecision):
     """Do nothing. Also the safe result of any degraded classification."""
 
     label: ClassVar[InterruptLabel] = InterruptLabel.IGNORE
+
+
+#: The closed variant set of :class:`InterruptDecision` (B3). Exhaustive
+#: matches dispatch on this alias, not the base class: mypy can only subtract
+#: final variants from a union. The closedness is test-pinned by
+#: test_exhaustiveness (exactly these four subclasses, nothing else).
+InterruptDecisionUnion = Abort | Steer | Enqueue | Ignore
+
+#: The decisions that can actually stop a sequence: only Abort/Steer enter the
+#: Interrupted state (Enqueue/Ignore leave the sequence running), so the
+#: Pipeline's interrupt fields and `_abort_detail` dispatch on this narrower
+#: alias (B3: the type says what the FSM already guarantees).
+StoppingDecision = Abort | Steer
 
 
 def decision_from_label(
@@ -105,7 +122,7 @@ def decision_from_label(
     latency_ms: float | None = None,
     reason: str | None = None,
     degraded: bool = False,
-) -> InterruptDecision:
+) -> InterruptDecisionUnion:
     """Turn a classifier label into its decision variant.
 
     A degraded result is always :class:`Ignore`, even if the label names
@@ -179,7 +196,7 @@ class Running:
 class Interrupted:
     """The running sequence was stopped by an abort/steer; terminal until done."""
 
-    decision: InterruptDecision
+    decision: StoppingDecision
     at: float
 
 
@@ -200,7 +217,7 @@ class ExecutionCompleted:
 class BargeIn:
     """A classified barge-in utterance."""
 
-    decision: InterruptDecision
+    decision: InterruptDecisionUnion
 
 
 InterruptEvent = ExecutionStarted | ExecutionCompleted | BargeIn
@@ -222,39 +239,51 @@ def reduce(
     Impossible combinations raise ``AssertionError``: they are internal
     invariant violations (the pipeline owns this lifecycle), not bad data (B5).
     """
-    match (state, event):
-        case (Idle(), ExecutionStarted()):
-            return InterruptTransition(Running(started_at=now), NoEffect())
-        case (Idle(), ExecutionCompleted()):
-            raise AssertionError("execution completed while no execution was running")
-        case (Idle(), BargeIn()):
-            return InterruptTransition(state, NoEffect())
+    match state:
+        case Idle():
+            match event:
+                case ExecutionStarted():
+                    return InterruptTransition(Running(started_at=now), NoEffect())
+                case ExecutionCompleted():
+                    raise AssertionError("execution completed while no execution was running")
+                case BargeIn():
+                    return InterruptTransition(state, NoEffect())
+                case _ as unreachable:
+                    assert_never(unreachable)
 
-        case (Running(), ExecutionStarted()):
-            raise AssertionError("execution started while one was already running")
-        case (Running(), ExecutionCompleted()):
-            return InterruptTransition(Idle(), NoEffect())
-        case (Running(), BargeIn(decision)):
-            return _barge_in_transition(state, decision, now)
+        case Running():
+            match event:
+                case ExecutionStarted():
+                    raise AssertionError("execution started while one was already running")
+                case ExecutionCompleted():
+                    return InterruptTransition(Idle(), NoEffect())
+                case BargeIn(decision):
+                    return _barge_in_transition(state, decision, now)
+                case _ as unreachable:
+                    assert_never(unreachable)
 
-        case (Interrupted(), ExecutionStarted()):
-            raise AssertionError(
-                "execution started from an interrupted state; the previous "
-                "execution must complete first"
-            )
-        case (Interrupted(), ExecutionCompleted()):
-            return InterruptTransition(Idle(), NoEffect())
-        case (Interrupted(), BargeIn()):
-            # The sequence is already stopping. A second utterance must not
-            # kill twice or overwrite the decision that is being applied.
-            return InterruptTransition(state, NoEffect())
+        case Interrupted():
+            match event:
+                case ExecutionStarted():
+                    raise AssertionError(
+                        "execution started from an interrupted state; the previous "
+                        "execution must complete first"
+                    )
+                case ExecutionCompleted():
+                    return InterruptTransition(Idle(), NoEffect())
+                case BargeIn():
+                    # The sequence is already stopping. A second utterance must not
+                    # kill twice or overwrite the decision that is being applied.
+                    return InterruptTransition(state, NoEffect())
+                case _ as unreachable:
+                    assert_never(unreachable)
 
         case _ as unreachable:
             assert_never(unreachable)
 
 
 def _barge_in_transition(
-    running: Running, decision: InterruptDecision, now: float
+    running: Running, decision: InterruptDecisionUnion, now: float
 ) -> InterruptTransition:
     match decision:
         case Abort():
@@ -286,7 +315,7 @@ class InterruptClassifier(Protocol):
 class InterruptOutcome:
     """One observation: the decision, the effect, and whether it was applied."""
 
-    decision: InterruptDecision
+    decision: InterruptDecisionUnion
     effect: InterruptEffect
     killed_step: bool = False
     enqueued: bool = False
@@ -379,7 +408,7 @@ class BargeInController:
             self._state = transition.state
             self._last_outcome = None
 
-    def execution_completed(self) -> InterruptDecision | None:
+    def execution_completed(self) -> StoppingDecision | None:
         """End the sequence; return the abort/steer that stopped it, if any."""
         now = self._clock()
         with self._lock:
@@ -465,7 +494,7 @@ class BargeInController:
 
     # -- internals ---------------------------------------------------------
 
-    def _classify(self, text: str) -> InterruptDecision:
+    def _classify(self, text: str) -> InterruptDecisionUnion:
         # Only the classifier call is wrapped: a future label variant must hit
         # its exhaustiveness assertion loudly, not be swallowed as bad data.
         attempted_detailed = False
@@ -479,7 +508,7 @@ class BargeInController:
             else:
                 label = self._classifier.classify_interrupt(text)
         except Exception as exc:  # classifier failure is no evidence, never a raise
-            decision = Ignore(
+            decision: InterruptDecisionUnion = Ignore(
                 text, reason=f"classifier failed: {exc}", degraded=True
             )
         else:
@@ -494,7 +523,7 @@ class BargeInController:
     @staticmethod
     def _decision_from_label(
         text: str, label: object
-    ) -> InterruptDecision:
+    ) -> InterruptDecisionUnion:
         if not isinstance(label, InterruptLabel):
             return Ignore(
                 text,
@@ -506,7 +535,7 @@ class BargeInController:
     @staticmethod
     def _decision_from_verdict(
         text: str, verdict: object
-    ) -> InterruptDecision:
+    ) -> InterruptDecisionUnion:
         if not isinstance(verdict, InterruptVerdict):
             return Ignore(
                 text,

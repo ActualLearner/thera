@@ -8,7 +8,7 @@ unverified headlessly (there is no display session in CI).
 
 from __future__ import annotations
 
-from typing import assert_never
+from typing import Any, assert_never, cast
 
 import pytest
 
@@ -20,6 +20,7 @@ from thera.vision.gate import (
     Allowed,
     Blocked,
     ToolTier,
+    VisionGateDecision,
     VisionBlockedReason,
     decide_vision,
     enable_vision,
@@ -33,6 +34,9 @@ from thera.vision.screenshot import (
     ScreenshotTool,
     VisionBlocked,
     VisionFailed,
+    VisionOutcome,
+    VisionLocator,
+    FrameCapture,
     VisionFailureReason,
     VisionLocated,
 )
@@ -65,7 +69,7 @@ def _grounded() -> GroundingResult:
     return GroundingResult(found=True, x=10, y=20, method=GroundingMethod.DOM)
 
 
-def _describe(decision: object) -> str:
+def _describe(decision: VisionGateDecision) -> str:
     """Exhaustive consumer used as the B3 evidence for the gate union."""
     match decision:
         case Allowed():
@@ -76,7 +80,7 @@ def _describe(decision: object) -> str:
             assert_never(unreachable)
 
 
-def _describe_outcome(outcome: object) -> str:
+def _describe_outcome(outcome: VisionOutcome) -> str:
     """Exhaustive consumer used as the B3 evidence for the tool-result union."""
     match outcome:
         case VisionLocated():
@@ -134,7 +138,11 @@ def _tool(
     locator = locator or FakeLocator()
     notices = notices if notices is not None else []
     return (
-        ScreenshotTool(capture, locator, on_notice=notices.append),
+        ScreenshotTool(
+            cast(FrameCapture, capture),
+            cast(VisionLocator, locator),
+            on_notice=notices.append,
+        ),
         capture,
         locator,
         notices,
@@ -276,7 +284,7 @@ def test_non_disabled_blocks_never_pop_up():
 def test_wrong_settings_type_is_a_call_site_bug():
     wrong_settings = {"vision_toggle": True}
     with pytest.raises(ValueError):
-        decide_vision(_no_grounding(), wrong_settings, target="Save")  # type: ignore[arg-type]
+        decide_vision(_no_grounding(), wrong_settings, target="Save")
 
 
 # --------------------------------------------------------------------------
@@ -313,7 +321,7 @@ def test_enable_vision_reports_a_save_failure_without_raising(tmp_path):
 
 def test_enable_vision_rejects_a_non_store():
     with pytest.raises(ValueError):
-        enable_vision(object())  # type: ignore[arg-type]
+        enable_vision(object())
 
 
 # --------------------------------------------------------------------------
@@ -322,7 +330,7 @@ def test_enable_vision_rejects_a_non_store():
 
 
 def _screenshot_step(**args: object) -> Step:
-    payload = {"target": "Save button"}
+    payload: dict[str, object] = {"target": "Save button"}
     payload.update(args)
     return Step("screenshot", payload)
 
@@ -631,6 +639,6 @@ def test_vision_record_rejects_a_non_boolean_active_flag():
         VisionRecord(
             id="v",
             timestamp=1.0,
-            active="yes",  # type: ignore[arg-type]
+            active="yes",
             message="looking",
         )

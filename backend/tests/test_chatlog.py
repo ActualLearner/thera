@@ -8,6 +8,7 @@ tests pin the exact JSON shape the TS renderer consumes.
 from __future__ import annotations
 
 import pytest
+from thera.contracts import Tool
 
 from thera.chatlog import (
     ActionRecord,
@@ -34,7 +35,7 @@ def _ids(*values: str):
     return lambda: next(stamps)
 
 
-def _step(tool: str = "xdg-open", **args) -> Step:
+def _step(tool: Tool = "xdg-open", **args) -> Step:
     return Step(tool=tool, args=args or {"target": "https://example.test"})
 
 
@@ -302,4 +303,4 @@ def test_the_record_union_is_exhaustive_and_future_variants_crash():
     with pytest.raises(AssertionError):
         _wire_kind(future)
     with pytest.raises(AssertionError):
-        record_to_wire(future)  # type: ignore[arg-type]
+        record_to_wire(future)

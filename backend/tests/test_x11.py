@@ -329,7 +329,7 @@ def test_reset_from_ready_is_a_programmer_error():
 
 def test_pool_rejects_a_non_callable_opener():
     with pytest.raises(ValueError):
-        X11ConnectionPool("not callable")  # type: ignore[arg-type]
+        X11ConnectionPool("not callable")
 
 
 # --------------------------------------------------------------------------

@@ -737,7 +737,7 @@ def test_gui_click_corrupt_point_claims_nothing():
 
 def test_gui_click_rejects_non_integer_point():
     runner = FakeRunner(Completed(returncode=0))
-    resolver = FakeResolver(GroundingResult(found=True, x="10", y=20))  # type: ignore[arg-type]
+    resolver = FakeResolver(GroundingResult(found=True, x="10", y=20))
     controller = LinuxController(runner=runner, resolver=resolver)
 
     result = controller.execute(Step("gui_click", {"target": "Save"}))

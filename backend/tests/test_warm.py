@@ -220,7 +220,7 @@ def test_unusable_app_name_is_ignored(app):
 
 def test_constructor_rejects_a_warmer_without_warm():
     with pytest.raises(ValueError):
-        WarmService(object())  # type: ignore[arg-type]
+        WarmService(object())
 
 
 # --------------------------------------------------------------------------

@@ -7,12 +7,14 @@ dependencies = [
     "httpx>=0.27",
     "websocket-client>=1.7",
     "python-xlib>=0.33",
+    "msgspec>=0.22",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
+    "mypy>=1.8",
 ]
 
 [build-system]
@@ -24,3 +26,35 @@ include = ["thera*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+# ---------------------------------------------------------------------------
+# mypy gate (B1, ADR-0008): green-then-ratchet. The gate lands at the highest
+# global level that is green; a PR must not lower the strictness of any module
+# it touches. disallow_untyped_defs is a future ratchet PR, not this one.
+# ---------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.11"
+files = ["thera", "tests"]
+check_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+# Test doubles predate the gate; their untyped defs are not checked yet.
+# Ratcheting tests.* to check_untyped_defs is a follow-up PR (ADR-0008 §3).
+module = ["tests.*"]
+check_untyped_defs = false
+
+[[tool.mypy.overrides]]
+# No type stubs exist for these third-party deps; the blanket is per-module,
+# never global (ADR-0008 §3).
+module = [
+        "Xlib.*",
+        "websocket.*",
+        "pyatspi",
+        "pyatspi.*",
+        "latency_smoke",
+    ]
+ignore_missing_imports = true
+

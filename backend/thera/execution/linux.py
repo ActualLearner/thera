@@ -63,7 +63,7 @@ import logging
 import os
 import subprocess
 import threading
-from typing import Any, Callable, Protocol, assert_never
+from typing import Any, Callable, Protocol, TypeGuard, assert_never, cast
 
 from thera.contracts import GroundingResolver, Step, StepResult
 from thera.execution.policy import CommandPolicy
@@ -149,12 +149,19 @@ class PopenRunner:
     def __call__(
         self, argv: list[str], timeout: float, env: dict[str, str] | None = None
     ) -> _Completed:
-        process = self._spawn(
-            argv,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=env,
+        # The default `subprocess.Popen` is not assignable to the injected
+        # `Callable[..., _Process]` under mypy's stubs, so the join lands as a
+        # union; both branches satisfy the _Process surface at runtime and the
+        # cast records that (B1: reviewed like code).
+        process = cast(
+            _Process,
+            self._spawn(
+                argv,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+            ),
         )
         with self._lock:
             self._current = process
@@ -182,7 +189,8 @@ class PopenRunner:
         return True
 
 
-def _is_int(value: Any) -> bool:
+def _is_int(value: object) -> TypeGuard[int]:
+    """TypeGuard so validated `step.args` values narrow to int at call sites."""
     return isinstance(value, int) and not isinstance(value, bool)
 
 

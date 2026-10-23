@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import subprocess
 import threading
-from typing import cast
+from typing import Callable, cast
 
 import pytest
 
@@ -44,7 +44,9 @@ from thera.interrupts.barge_in import (
     ExecutionStarted,
     Idle,
     Ignore,
+    InterruptClassifier,
     InterruptDecision,
+    InterruptDecisionUnion,
     Interrupted,
     KillStep,
     NoEffect,
@@ -104,16 +106,25 @@ class KillRecorder:
         return self._result
 
 
+def _as_classifier(
+    fake: FakeClassifier | DetailedFakeClassifier | object,
+) -> InterruptClassifier:
+    """The fakes deliberately answer off-contract objects so the degradation
+    paths get exercised; BargeInController re-validates at runtime, so this
+    cast only records that the fake satisfies the seam it fakes."""
+    return cast(InterruptClassifier, fake)
+
+
 def _controller(
     *answers: object,
     kill_result: bool = True,
-    enqueue: object | None = None,
+    enqueue: Callable[[str], bool] | None = None,
 ) -> tuple[BargeInController, FakeClassifier, KillRecorder, AbortToken]:
     classifier = FakeClassifier(*answers)
     kill = KillRecorder(kill_result)
     token = AbortToken(kill=kill)
     controller = BargeInController(
-        classifier, abort_token=token, enqueue=enqueue  # type: ignore[arg-type]
+        _as_classifier(classifier), abort_token=token, enqueue=enqueue
     )
     return controller, classifier, kill, token
 
@@ -124,7 +135,12 @@ def _detailed_controller(
     classifier = DetailedFakeClassifier(*verdicts)
     kill = KillRecorder()
     token = AbortToken(kill=kill)
-    return BargeInController(classifier, abort_token=token), classifier, kill, token
+    return (
+        BargeInController(_as_classifier(classifier), abort_token=token),
+        classifier,
+        kill,
+        token,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -174,7 +190,11 @@ def test_an_unknown_decision_variant_fails_the_exhaustiveness_proof() -> None:
         label = InterruptLabel.ABORT
 
     with pytest.raises(AssertionError):
-        reduce(Running(0.0), BargeIn(FutureVariant("stop")), 1.0)
+        reduce(
+        Running(0.0),
+        BargeIn(cast(InterruptDecisionUnion, FutureVariant("stop"))),
+        1.0,
+    )
 
 
 def test_an_unknown_label_fails_the_exhaustiveness_proof() -> None:
@@ -405,6 +425,7 @@ def test_a_degraded_detailed_verdict_stays_ignore_even_if_it_names_abort() -> No
 
     assert isinstance(outcome.decision, Ignore)
     assert outcome.decision.degraded is True
+    assert outcome.decision.reason is not None
     assert "HTTP 500" in outcome.decision.reason
     assert kill.calls == 0
     assert token.requested is False
@@ -470,7 +491,9 @@ def test_detailed_verdict_emits_the_measured_classifier_latency() -> None:
     )
     records: list[dict] = []
     controller = BargeInController(
-        classifier, abort_token=AbortToken(kill=KillRecorder()), log=records.append
+        _as_classifier(classifier),
+        abort_token=AbortToken(kill=KillRecorder()),
+        log=records.append,
     )
     controller.execution_started()
 
@@ -485,7 +508,7 @@ def test_detailed_verdict_emits_the_measured_classifier_latency() -> None:
 def test_contract_only_classifier_emits_no_fabricated_latency() -> None:
     records: list[dict] = []
     controller = BargeInController(
-        FakeClassifier(InterruptLabel.ABORT),
+        _as_classifier(FakeClassifier(InterruptLabel.ABORT)),
         abort_token=AbortToken(kill=KillRecorder()),
         log=records.append,
     )
@@ -584,15 +607,15 @@ def test_controller_requires_a_classifier_with_classify_interrupt() -> None:
 def test_controller_requires_a_usable_abort_token() -> None:
     with pytest.raises(ValueError):
         BargeInController(
-            FakeClassifier(InterruptLabel.IGNORE),
+            _as_classifier(FakeClassifier(InterruptLabel.IGNORE)),
             abort_token=object(),  # type: ignore[arg-type]
         )
 
 
 def test_controller_requires_a_callable_enqueue_hook() -> None:
     with pytest.raises(ValueError):
-        BargeInController(  # type: ignore[arg-type]
-            FakeClassifier(InterruptLabel.IGNORE),
+        BargeInController(
+            _as_classifier(FakeClassifier(InterruptLabel.IGNORE)),
             abort_token=AbortToken(),
             enqueue="not callable",  # type: ignore[arg-type]
         )
@@ -601,7 +624,7 @@ def test_controller_requires_a_callable_enqueue_hook() -> None:
 def test_controller_requires_a_callable_clock() -> None:
     with pytest.raises(ValueError):
         BargeInController(
-            FakeClassifier(InterruptLabel.IGNORE),
+            _as_classifier(FakeClassifier(InterruptLabel.IGNORE)),
             abort_token=AbortToken(),
             clock="not callable",  # type: ignore[arg-type]
         )
@@ -828,7 +851,7 @@ class FakeProcess:
 def test_popen_runner_kills_an_in_flight_process() -> None:
     process = FakeProcess()
     runner = PopenRunner(spawn=lambda argv, **kwargs: process)
-    result: list[object] = []
+    result: list = []  # `_Completed` results from PopenRunner.__call__
 
     worker = threading.Thread(
         target=lambda: result.append(runner(["sleep", "99"], 30.0))
@@ -1082,7 +1105,9 @@ def test_runaway_steering_is_bounded() -> None:
     barge_in, _, _, _ = _controller(*([InterruptLabel.STEER] * 10))
     controller = AlwaysSteeringController()
 
-    result = _pipeline(planner, controller, barge_in, []).handle_utterance(b"pcm")
+    result = _pipeline(
+        planner, cast(TriggeringController, controller), barge_in, []
+    ).handle_utterance(b"pcm")
 
     assert result.succeeded is False
     assert result.error is not None
