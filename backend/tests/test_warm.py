@@ -13,6 +13,7 @@ import pytest
 from thera.contracts import ActionSequence, Step
 from thera.execution.executor import Executor
 from thera.execution.pipeline import Pipeline
+import thera.grounding.warm as warm_module
 from thera.grounding.warm import (
     AppSighting,
     CdpWarmup,
@@ -20,7 +21,6 @@ from thera.grounding.warm import (
     WarmOutcome,
     WarmReady,
     WarmService,
-    WarmSkipped,
     WarmTag,
     describe_outcome,
     sightings_from_sequence,
@@ -119,7 +119,6 @@ class RecordingWarm:
 _OUTCOMES: tuple[WarmOutcome, ...] = (
     WarmReady(at=1.0),
     WarmFailed(reason="no chrome"),
-    WarmSkipped(reason="already warm"),
 )
 
 
@@ -128,11 +127,38 @@ def test_outcome_union_has_one_variant_per_discriminator():
     assert {outcome.tag for outcome in _OUTCOMES} == set(WarmTag)
 
 
+def test_warmskipped_variant_is_gone():
+    """M-D: `WarmSkipped` was documented as the "not scheduled" outcome but
+    no production path ever constructed it — observe() returns False for
+    invalid or duplicate sightings and leaves the recorded outcome untouched.
+    The union now contains exactly what `observe` can produce."""
+
+    assert not hasattr(warm_module, "WarmSkipped")
+    assert get_args(WarmOutcome) == (WarmReady, WarmFailed)
+    assert not any(member.name == "SKIPPED" for member in WarmTag)
+
+
 def test_describe_outcome_is_exhaustive_for_every_variant():
     descriptions = [describe_outcome(outcome) for outcome in _OUTCOMES]
     assert len(set(descriptions)) == len(descriptions)
     assert "failed" in descriptions[1]
-    assert "skipped" in descriptions[2]
+
+
+def test_outcome_bookkeeping_is_bounded_for_many_apps():
+    """L-5: the outcome dict was keyed by app name with no cap, so a
+    long-lived process sighted across many windows grew without limit.
+    Eviction keeps the most recent results."""
+
+    warmer = FakeWarmer()
+    spawner = ManualSpawner()
+    service = WarmService(warmer, spawn=spawner)
+
+    for index in range(200):
+        assert service.observe(AppSighting(f"app-{index}")) is True
+        spawner.drain()
+
+    assert service.outcome_for("app-0") is None, "oldest sighted apps are evicted"
+    assert isinstance(service.outcome_for("app-199"), WarmReady), "recent results survive"
 
 
 # --------------------------------------------------------------------------

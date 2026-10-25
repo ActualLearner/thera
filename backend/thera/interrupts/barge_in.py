@@ -27,9 +27,11 @@ ticket-03 probe. When the detailed classifier seam provides a measured
 
 Threading: the audio/STT side calls :meth:`BargeInController.observe` while the
 pipeline thread is inside ``Executor.run_with_report``. The FSM state is
-serialized by a lock; the kill callback runs outside it. An observation that
-was classified against an execution that has since ended or been replaced is
-dropped instead of aborting the wrong sequence.
+serialized by a lock; an observation that was classified against an execution
+that has since ended or been replaced is dropped instead of aborting the wrong
+sequence. The effect is applied in the *same* lock hold that accepted the
+decision: a decision is never dropped after its effect already landed, and a
+stale effect can never re-arm a fresh execution's ``AbortToken``.
 """
 
 from __future__ import annotations
@@ -466,11 +468,25 @@ class BargeInController:
         decision = self._classify(text)
 
         now = self._clock()
+        effect: InterruptEffect = NoEffect()
+        killed_step = False
+        enqueued = False
+        detail: str | None = None
         with self._lock:
             stale = epoch != self._epoch or not isinstance(self._state, Running)
             if not stale:
                 transition = reduce(self._state, BargeIn(decision), now)
                 self._state = transition.state
+                effect = transition.effect
+                # The effect is applied inside the same lock hold that
+                # accepted the decision. The epoch check above guards only
+                # the FSM transition; a lock-released effect application
+                # would let an execution_completed() + execution_started()
+                # pair interpose, and the then-stale kill would re-arm the
+                # next execution's freshly reset token. Everything _apply
+                # calls (the abort latch, the enqueue hand-off) is a plain
+                # data seam that never calls back into this controller.
+                killed_step, enqueued, detail = self._apply(effect)
 
         if stale:
             # A slow classifier must not stop a different execution.
@@ -481,11 +497,10 @@ class BargeInController:
                 )
             )
 
-        killed_step, enqueued, detail = self._apply(transition.effect)
         return self._record(
             InterruptOutcome(
                 decision=decision,
-                effect=transition.effect,
+                effect=effect,
                 killed_step=killed_step,
                 enqueued=enqueued,
                 detail=detail,
@@ -593,9 +608,16 @@ class BargeInController:
                         "deferred queue is not wired yet (ticket 11); goal not queued",
                     )
                 try:
-                    return False, bool(self._enqueue(goal)), None
+                    accepted = bool(self._enqueue(goal))
                 except Exception as exc:  # queue failure is data, not a crash
                     return False, False, f"deferred queue rejected the goal: {exc}"
+                # An idle queue refuses by design (its InvokeNow needs a
+                # caller that can run the goal — the controller has no
+                # invoke seam), so a refused goal is honestly not queued.
+                return False, accepted, (
+                    None if accepted
+                    else "deferred queue did not accept the goal (not queued)"
+                )
             case _ as unreachable:
                 assert_never(unreachable)
 

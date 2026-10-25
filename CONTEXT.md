@@ -36,6 +36,11 @@ Single-context repo. This is the ubiquitous language for all specs, tickets, and
 ## Notes
 
 - **Memory model:** `PC Memory` (structured, always sent) + `Compact Summary` (rolling, always sent) + `Live Window` (recent turns, always sent) + `Long-Term Store` (selective via `memory_search` tool). Boot does NOT clear Live Window; only the 50% flush does.
+  - Addendum (2026-10-25): the shipped `Long-Term Store` is SQLite FTS5 +
+    keyword/`LIKE` retrieval only — there is no `embedding` column and no
+    embedding model (B8: not added). The "vector `episodes.db`" wording in
+    the glossary is the design intent; true vector recall is a named
+    follow-up (milestone-2 backlog), not a silent claim.
 - **Interrupt ≠ Tier 1 tool choice.** The Interrupt Classifier (`abort/steer/enqueue/ignore`) runs *during* execution on streaming audio. Tier 1's `memory_search` tool choice runs *at planning time* on transcribed text.
 - The four user intents recognized via voice are: `Invoke`, `Abort`, `Steer`, `Enqueue`. `Steer` is the single label for any mid-flight correction (whether `actually do X instead` or `use Firefox instead`). The Interrupt Classifier detects them; Tier 1 never reclassifies a barge-in.
 - **Executor is single-threaded** for the hackathon. Parallel ActionSequences / sub-agents are out of scope and tracked as a post-hackathon exploration (focus contention via `xdotool`/`wmctrl` makes true parallelism unsafe on a single desktop).

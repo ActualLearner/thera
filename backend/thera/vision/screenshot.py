@@ -356,5 +356,4 @@ __all__ = [
     "VisionLocated",
     "VisionLocator",
     "VisionOutcome",
-    "notice_for",
 ]

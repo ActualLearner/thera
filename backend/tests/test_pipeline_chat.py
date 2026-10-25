@@ -225,6 +225,22 @@ def test_blank_transcript_records_no_transcript_and_no_plan():
     assert "no committed transcript" in (verdict.detail or "")
 
 
+def test_blank_typed_transcript_records_the_verdict_too():
+    """The typed/queued path (`handle_transcript`) closes with a verdict,
+    exactly like the audio path — no branch of the pipeline ends silently."""
+
+    pipeline, log = _pipeline("", ActionSequence(steps=[Step("xdg-open", {})]))
+
+    result = pipeline.handle_transcript("   ")
+
+    assert result.succeeded is False
+    assert _kinds(log) == [RecordKind.VERDICT]
+    verdict = log.records[0]
+    assert isinstance(verdict, VerdictRecord)
+    assert verdict.succeeded is False
+    assert "no committed transcript" in (verdict.detail or "")
+
+
 def test_planner_failure_keeps_the_transcript_then_records_the_verdict():
     log = ChatLog()
     pipeline = Pipeline(

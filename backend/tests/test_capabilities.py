@@ -181,6 +181,101 @@ def test_new_store_with_different_version_drops_version_entries(tmp_path):
     ) is None
 
 
+_ENTRY = {
+    "app": "spotify",
+    "keyed_by": "version",
+    "has_cli": None,
+    "has_dom": False,
+    "has_a11y": False,
+    "is_canvas": False,
+    "stored_at": T0,
+    "version_hash": "hash-v1",
+    "session_id": None,
+}
+
+
+@pytest.mark.parametrize(
+    ("field", "corrupt_value"),
+    [
+        ("has_dom", "false"),
+        ("has_a11y", "false"),
+        ("is_canvas", "false"),
+        ("has_cli", "yes"),
+    ],
+)
+def test_a_corrupt_bool_capability_is_dropped_not_coerced(tmp_path, field, corrupt_value):
+    """L-4: `from_dict` coerced the rung flags with ``bool(...)``; the string
+    ``"false"`` loaded as True, so a corrupt record would send the resolver
+    grounding through rungs the app never had. `has_cli` went through
+    unvalidated entirely. A bool field must be a bool: the corrupt record is
+    dropped and the cache miss triggers a re-probe."""
+
+    path = tmp_path / "capabilities.json"
+    path.write_text(json.dumps({"entries": {"spotify": {**_ENTRY, field: corrupt_value}}}))
+
+    store = CapabilityStore(path=path, clock=FakeClock())
+
+    assert store.get("spotify", version_hash="hash-v1") is None
+    assert store.all_entries() == {}, "the corrupt record was dropped, not sanitized"
+
+
+def test_older_files_missing_bool_fields_still_load(tmp_path):
+    """Strictness is type-strictness, not key-strictness: the store's own
+    writer always emits every field, but hand-stripped entries keep loading
+    with the documented defaults instead of being dropped."""
+
+    path = tmp_path / "capabilities.json"
+    path.write_text(json.dumps({"entries": {"spotify": {
+        "app": "spotify", "keyed_by": "version", "stored_at": T0,
+        "version_hash": "hash-v1",
+    }}}))
+
+    store = CapabilityStore(path=path, clock=FakeClock())
+
+    profile = store.get("spotify", version_hash="hash-v1")
+    assert profile is not None
+    assert profile.has_cli is None
+    assert profile.has_dom is False
+    assert profile.has_a11y is False
+    assert profile.is_canvas is False
+
+
+def test_corrupt_capabilities_send_the_resolver_to_a_conservative_reprobe(tmp_path):
+    """L-4 end-to-end: the corrupt `"has_dom": "false"` record is dropped (the
+    old coercion would have armed the DOM rung), the service re-probes, and
+    the conservative default profile — every rung closed — leaves EWMH as the
+    only grounding rung."""
+
+    from thera.grounding.resolver import GroundingMethod, Resolver
+    from thera.memory.capabilities import CapabilityService
+    from thera.memory.probe import ProbeResult
+
+    path = tmp_path / "capabilities.json"
+    path.write_text(json.dumps({"entries": {"spotify": {**_ENTRY, "has_dom": "false"}}}))
+
+    class _DefaultProbe:
+        def probe(self, app, *, keyed_by=None):
+            return ProbeResult(
+                profile=CapabilityProfile(
+                    app=app,
+                    has_cli=None,
+                    has_dom=False,
+                    has_a11y=False,
+                    is_canvas=False,
+                    keyed_by=keyed_by or "version",
+                ),
+                reasons=(),
+            )
+
+    store = CapabilityStore(path=path, clock=FakeClock(), version_hash="hash-v1")
+    service = CapabilityService(store, _DefaultProbe())
+    resolver = Resolver(cdp=None, wmctrl=None, capabilities=service.profile_for, atspi=None)
+
+    order = resolver.rung_order(service.profile_for("spotify"))
+
+    assert order == (GroundingMethod.EWMH,)
+
+
 def test_all_entries_honours_key_validation(tmp_path):
     """Enumerating must not bypass the version/session invalidation rules.
 

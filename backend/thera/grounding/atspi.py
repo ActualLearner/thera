@@ -489,10 +489,13 @@ class PyatspiAccess:
     ) -> _AtspiAccessible | None:
         desktop = pyatspi.Registry.getDesktop(0)
         needle = window_hint.casefold() if window_hint else None
-        for app in self._children(desktop, limit=self._max_nodes):
+        # One shared enumeration budget for the whole window lookup; each
+        # getChildAtIndex call below is charged to it (M-B).
+        budget = [self._max_nodes]
+        for app in self._children(desktop, deadline=deadline, budget=budget):
             if self._clock() > deadline:
                 raise AtspiTimeoutError("AT-SPI2 window lookup exceeded its timeout budget")
-            for frame in self._children(app, limit=self._max_nodes):
+            for frame in self._children(app, deadline=deadline, budget=budget):
                 if self._clock() > deadline:
                     raise AtspiTimeoutError(
                         "AT-SPI2 window lookup exceeded its timeout budget"
@@ -522,7 +525,7 @@ class PyatspiAccess:
         if depth >= self._max_depth or budget[0] <= 0:
             return node
         children: list[AtspiNode] = []
-        for child in self._children(accessible, limit=self._max_nodes):
+        for child in self._children(accessible, deadline=deadline, budget=budget):
             if budget[0] <= 0:
                 break
             children.append(
@@ -564,21 +567,35 @@ class PyatspiAccess:
             states=frozenset(states),
         )
 
-    @staticmethod
     def _children(
-        accessible: _AtspiAccessible, *, limit: int
+        self,
+        accessible: _AtspiAccessible,
+        *,
+        deadline: float,
+        budget: list[int],
     ) -> list[_AtspiAccessible]:
         """Readable children of ``accessible``; a corrupt child is skipped.
 
-        ``limit`` caps a corrupt/absurd ``childCount`` so a bad tree cannot spin
-        the walk: unreadable data claims nothing, it does not hang the action.
+        ``childCount`` is a claim the bus can corrupt, so it is capped by the
+        shared node budget. Both the deadline and that budget are re-checked
+        *between* child reads: a slow-but-alive bus behind a huge count
+        converts into a bounded :class:`AtspiTimeoutError` or a truncated
+        list instead of spinning the walk (M-B). Each ``getChildAtIndex``
+        call is charged to the budget, like every other bus read.
         """
         children: list[_AtspiAccessible] = []
         try:
             count = int(accessible.childCount)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - corrupt/absent data claims nothing
             return children
-        for index in range(min(max(count, 0), limit)):
+        for index in range(min(max(count, 0), self._max_nodes)):
+            if self._clock() > deadline:
+                raise AtspiTimeoutError(
+                    "AT-SPI2 child enumeration exceeded its timeout budget"
+                )
+            if budget[0] <= 0:
+                break
+            budget[0] -= 1
             try:
                 children.append(accessible.getChildAtIndex(index))
             except Exception:  # noqa: BLE001 - skip a dead/corrupt node

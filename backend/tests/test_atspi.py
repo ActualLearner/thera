@@ -847,6 +847,62 @@ def test_pyatspi_access_raises_timeout_when_the_budget_is_exhausted():
         )
 
 
+class _CountingChildError(_Accessible):
+    """An accessible whose getChildAtIndex calls are observable."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.child_calls = 0
+
+    def getChildAtIndex(self, index):
+        self.child_calls += 1
+        return super().getChildAtIndex(index)
+
+
+def test_pyatspi_access_bounds_enumeration_when_childcount_is_corrupt():
+    """A corrupt ``childCount=1e9`` cannot spin the walk: a child probe that
+    always fails is skipped, so the lookup degrades to a labeled MISS with a
+    bounded getChildAtIndex call count (M-B)."""
+
+    desktop = _CountingChildError(
+        "desktop", "desktop", child_count=10**9, child_error=RuntimeError("bus hung")
+    )
+    module = _FakePyatspi(desktop)
+    access = PyatspiAccess(module=module, max_nodes=20)
+
+    tree = access.read_tree("Calculator", timeout_ms=500)
+
+    assert tree is None, "nothing enumerable is claimed: degrade to MISS"
+    assert desktop.child_calls <= 20, "getChildAtIndex calls must stay within the budget"
+
+
+def test_pyatspi_access_closes_the_deadline_between_child_reads():
+    """The deadline is re-checked *between* getChildAtIndex calls, so a
+    slow-but-alive bus behind a huge childCount converts into a bounded
+    AtspiTimeoutError instead of an unbounded stall (M-B): each child read
+    costs one second of fake bus time against a 500 ms timeout."""
+
+    class _SlowBus(_CountingChildError):
+        def __init__(self, clock, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._tick = clock
+
+        def getChildAtIndex(self, index):
+            self.child_calls += 1
+            self._tick[0] += 1.0  # one child read == one slow bus round trip
+            raise RuntimeError("bus hung")
+
+    tick = [0.0]
+    desktop = _SlowBus(tick, "desktop", "desktop", child_count=10**9)
+    module = _FakePyatspi(desktop)
+
+    access = PyatspiAccess(module=module, max_nodes=20, clock=lambda: tick[0])
+
+    with pytest.raises(AtspiTimeoutError):
+        access.read_tree("Calculator", timeout_ms=500)
+    assert desktop.child_calls <= 20, "slow child reads must stay within the budget"
+
+
 def test_pyatspi_access_skips_a_child_that_raises():
     broken = _Accessible("Broken", "push button")
     good = _Accessible("Save", "push button", extents=_Extents(1, 2, 3, 4), states=(1,))

@@ -11,6 +11,10 @@
   - **Not vector.** This build has no embedding model or embedding column. Retrieval is SQLite FTS5/`LIKE` keyword search, a SQL timestamp range (`EpisodeStore.search_between`), and in-house term-frequency ranking; `SearchHits.method` says `keyword`/`keyword+date-range` so nothing overclaims semantics. `EpisodeStore.recent` feeds deictic resolution. Top 2 (bounded, transcripts clipped to 500 chars) go into the planner prompt.
 - [x] Powers deictic resolution: "undo that" → most recent matching antecedent + liveness check (`pc_state_snapshot()`), one honest sentence on liveness failure
   - Candidates: Live Window newest-first, then persisted Episodes newest-first. Window targets check `pc_state_snapshot()` (new `memory/state.py`, `wmctrl -lp` behind an injected runner); file targets use an injected path-existence check; URLs/click-without-window are honestly `not_applicable`. Window gone / path gone / snapshot unavailable each return one sentence that offers the previous antecedent.
+  - Addendum (2026-10-25): the deictic *decision logic* is in place and
+    test-pinned, but its production caller is not wired yet — no milestone-1
+    planning path invokes `resolve_deictic` today. Caller wiring is deferred
+    to milestone 2 with the tier-2 repair loop it feeds.
 
 ## Notes / honest gaps
 

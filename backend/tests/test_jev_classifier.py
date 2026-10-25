@@ -328,6 +328,38 @@ def test_corrupt_or_empty_bodies_degrade(payload) -> None:
     assert client.is_complete("open you") is False
 
 
+@pytest.mark.parametrize(
+    ("payload", "expected_reason"),
+    [
+        (None, "classifier response is not a JSON object: NoneType"),
+        ([], "classifier response is not a JSON object: list"),
+        ({}, "classifier response missing 'answers' map"),
+    ],
+)
+def test_contract_breaks_degrade_with_the_pinned_adr_wording(
+    payload: Any, expected_reason: str
+) -> None:
+    """ADR-0008 §2's mapping policy *claims* the schema conversion preserves
+    the pre-conversion degraded wording because "tests pin those strings".
+    These are the pins: a 200 whose body breaks the vendor contract degrades
+    with exactly this string (the seam's two deliberate reasons, verbatim),
+    so the wording cannot drift through a schema conversion unnoticed.
+
+    Note the mirror of this constraint (out of scope in ADR-0008): the
+    per-question validators below ADR-0008 §"Out of scope" keep pinning
+    their own strings; this test owns only the seam-level contract break.
+    """
+
+    completeness = _client(FakeResponse(200, payload)).completeness_detailed("open you")
+    interrupt = _client(FakeResponse(200, payload)).classify_interrupt_detailed("stop")
+
+    assert completeness.degraded is True
+    assert completeness.complete is False
+    assert interrupt.degraded is True
+    assert completeness.degraded_reason == expected_reason
+    assert interrupt.degraded_reason == expected_reason
+
+
 def test_missing_answer_for_question_degrades() -> None:
     client = _client(FakeResponse(200, {"answers": {}}))
     assert client.classify_interrupt("stop") is InterruptLabel.IGNORE

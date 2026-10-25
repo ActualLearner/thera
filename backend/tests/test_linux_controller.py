@@ -202,6 +202,22 @@ def test_xdotool_key_builds_key_argv():
     assert result.ok
 
 
+@pytest.mark.parametrize("key", ["ctrl++", "++", "+s", "ctrl+"])
+def test_xdotool_key_rejects_an_empty_plus_segment(key):
+    """L-3: `"ctrl++"` is not an honourable xdotool key spec — the '+' with an
+    empty segment would be swallowed by the native sink's split-on-'+', turning
+    e.g. 'ctrl' + '+' into just 'ctrl' and typing a modifier alone. The
+    controller declines it before any process or native call."""
+
+    runner = FakeRunner(Completed(returncode=0))
+    controller = LinuxController(runner=runner)
+
+    result = controller.execute(Step("xdotool", {"action": "key", "key": key}))
+
+    assert result.reason == "bad_args"
+    assert runner.calls == []
+
+
 def test_xdotool_type_builds_type_argv():
     runner = FakeRunner(Completed(returncode=0))
     controller = LinuxController(runner=runner)

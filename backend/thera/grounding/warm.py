@@ -34,11 +34,15 @@ from thera.contracts import ActionSequence
 
 logger = logging.getLogger(__name__)
 
+#: Cap on `WarmService._outcomes` (L-5): results are keyed by app name and a
+#: long-lived process can sight arbitrarily many windows; eviction keeps the
+#: most recent entries.
+_OUTCOME_CACHE_LIMIT = 64
+
 
 class WarmTag(str, Enum):
     READY = "ready"
     FAILED = "failed"
-    SKIPPED = "skipped"
 
 
 @dataclass(frozen=True)
@@ -64,15 +68,7 @@ class WarmFailed(WarmResult):
     tag: ClassVar[WarmTag] = WarmTag.FAILED
 
 
-@dataclass(frozen=True)
-class WarmSkipped(WarmResult):
-    """No warm was scheduled (empty/invalid sighting or deduplicated)."""
-
-    reason: str
-    tag: ClassVar[WarmTag] = WarmTag.SKIPPED
-
-
-WarmOutcome = WarmReady | WarmFailed | WarmSkipped
+WarmOutcome = WarmReady | WarmFailed
 
 
 @dataclass(frozen=True)
@@ -216,9 +212,10 @@ class WarmService:
     def observe(self, sighting: AppSighting) -> bool:
         """Schedule a warm for `sighting`; return whether one was scheduled.
 
-        Invalid sightings and duplicate sightings (already warm or in flight)
-        are not scheduled and are recorded as `WarmSkipped` where an app key
-        exists. A spawner failure degrades to `WarmFailed`, never a raise.
+        Invalid and duplicate sightings (already warm or in flight) are not
+        scheduled and return False; nothing is recorded for them, so the
+        last outcome for the app stays whatever it was. A spawner failure
+        degrades to `WarmFailed`, never a raise.
         """
         key = _key(sighting.app)
         if key is None:
@@ -237,7 +234,7 @@ class WarmService:
         except Exception as exc:
             with self._lock:
                 self._in_flight.discard(key)
-                self._outcomes[key] = WarmFailed(f"could not schedule warm: {exc}")
+                self._record_outcome(key, WarmFailed(f"could not schedule warm: {exc}"))
             self._note(f"could not schedule warm for {key!r}: {exc}")
             return False
         return True
@@ -263,7 +260,20 @@ class WarmService:
             self._note(f"CDP/AX warm failed for {key!r}: {exc}")
         with self._lock:
             self._in_flight.discard(key)
-            self._outcomes[key] = outcome
+            self._record_outcome(key, outcome)
+
+    def _record_outcome(self, key: str, outcome: WarmOutcome) -> None:
+        """Store a warm result, keeping the bookkeeping bounded (L-5).
+
+        `_outcomes` is keyed by app name, which a long-lived process can
+        sight across many windows; keep only the most recent
+        `_OUTCOME_CACHE_LIMIT` entries so old windows cannot accumulate
+        state forever. Callers hold `self._lock`.
+        """
+        self._outcomes.pop(key, None)  # re-inserted → refreshed recency
+        self._outcomes[key] = outcome
+        while len(self._outcomes) > _OUTCOME_CACHE_LIMIT:
+            self._outcomes.pop(next(iter(self._outcomes)))
 
     def _note(self, message: str) -> None:
         if self._log is not None:
@@ -325,8 +335,6 @@ def describe_outcome(outcome: WarmOutcome) -> str:
             return f"warm at {at:.3f}"
         case WarmFailed(reason=reason):
             return f"warm failed: {reason}"
-        case WarmSkipped(reason=reason):
-            return f"warm skipped: {reason}"
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -341,7 +349,6 @@ __all__ = [
     "WarmService",
     "WarmSession",
     "WarmSink",
-    "WarmSkipped",
     "WarmTag",
     "Warmer",
     "describe_outcome",

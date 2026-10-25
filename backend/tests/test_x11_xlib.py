@@ -356,6 +356,19 @@ def test_non_ascii_text_is_declined_before_any_input():
     with pytest.raises(X11UnsupportedError):
         connection.perform(TypeText(text="héllo"))
 
+
+def test_key_with_an_empty_plus_segment_is_declared_unsupported():
+    """L-3: `_key` filtered empty split segments, so "ctrl++" would tap only
+    the ctrl modifier and swallow the '+'. An empty segment is corrupt input,
+    not a keystroke: declare it unsupported instead of silently dropping it."""
+
+    connection, display = _connection()
+
+    with pytest.raises(X11UnsupportedError):
+        connection.perform(KeyPress(keys="ctrl++"))
+
+    assert display.inputs == [], "no input may be produced from a corrupt key spec"
+
     assert display.inputs == []
 
 

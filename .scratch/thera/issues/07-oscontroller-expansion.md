@@ -47,7 +47,9 @@
   session; those real-tool paths are exercised only through the injected runner.
   The `bash` policy was probed through the real `bash -c` runner with
   allow-listed commands only (`echo`, `date`); every denied probe was refused
-  before a process was spawned. The Rust/Tauri job is left to CI (local
-  `cargo test` cannot link without GTK dev headers).
+  before a process was spawned. The Rust/Tauri job is now a real CI job
+  (H-C, 2026-10-25: `cargo check --all-targets` + `cargo test` with the GTK
+  dev headers installed on the runner); at the time of this ticket local
+  `cargo test` could not link without those headers.
 - No Tier-2 repair, Vision Gate, or HUD "Trying again" wiring; the
   `on_escalation` seam is the only milestone-2 hook point.

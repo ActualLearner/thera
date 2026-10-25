@@ -519,6 +519,12 @@ class X11ConnectionPool:
 
             try:
                 connection = self._open()
+            except AssertionError:
+                # Policy (B5): an AssertionError from ANY external seam adapter
+                # here, as in `perform`, is a logic bug, not a transport
+                # failure — it propagates instead of retiring the native path
+                # into the spawn fallback (L-6).
+                raise
             except Exception as exc:
                 self._state = reduce(
                     self._state, ConnectionFailed(str(exc)), self._clock()

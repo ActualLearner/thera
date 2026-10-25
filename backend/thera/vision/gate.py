@@ -182,9 +182,10 @@ def enable_vision(store: object) -> VisionEnableResult:
     """Turn the global vision toggle on and return its cost disclosure.
 
     The settings surface must show ``disclosure`` at the moment of enabling
-    (ADR-0006). A failed persistence is reported through ``save.saved=False``,
-    never raised; the in-memory value still flips, matching the settings
-    store's documented behaviour.
+    (ADR-0006). The *real* :class:`SettingsStore` reports a persistence
+    failure through ``save.saved=False`` (never raised); an arbitrary
+    injected object may, conversely, raise from ``set`` — this function does
+    not promise to degrade that, it only refuses a non-store argument.
     """
     if not callable(getattr(store, "set", None)):
         raise ValueError(

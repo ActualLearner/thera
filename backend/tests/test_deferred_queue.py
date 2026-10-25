@@ -21,10 +21,13 @@ from thera.execution.pipeline import Pipeline
 from thera.interrupts.barge_in import BargeInController
 from thera.queue.deferred import (
     QUEUE_LIMIT,
+    CancelAll,
+    CancelEverythingQueued,
     CancelGoal,
     CancelGoalCommand,
     CancelLast,
     Cancelled,
+    CancelledAll,
     DeferredQueue,
     Dequeued,
     Dropped,
@@ -176,6 +179,26 @@ def test_cancel_last_removes_the_newest_goal() -> None:
     assert isinstance(empty.outcome, NothingToCancel)
 
 
+def test_cancel_all_removes_every_goal_and_keeps_the_lifecycle_mode() -> None:
+    state = Executing(goals=(_goal(1), _goal(2)))
+
+    transition = reduce(state, CancelAll(source="voice: cancel all queued"), now=0.0)
+
+    assert isinstance(transition.outcome, CancelledAll)
+    assert transition.outcome.items == (_goal(1), _goal(2))
+    assert transition.outcome.source == "voice: cancel all queued"
+    assert transition.state == Executing(goals=())
+    assert transition.changed is True
+
+
+def test_cancel_all_with_nothing_queued_is_a_labelled_noop() -> None:
+    transition = reduce(Idle(goals=()), CancelAll(), now=0.0)
+
+    assert isinstance(transition.outcome, NothingToCancel)
+    assert transition.state == Idle(goals=())
+    assert transition.changed is False
+
+
 def test_outcome_exhaustiveness_helper_rejects_a_future_variant() -> None:
     """B3: a new outcome variant must fail a test, not reach a run."""
 
@@ -195,17 +218,17 @@ def test_outcome_exhaustiveness_helper_rejects_a_future_variant() -> None:
 @pytest.mark.parametrize(
     "transcript",
     [
-        "forget the queued one",
-        "Forget the queued one.",
-        "cancel the last queued task",
-        "Cancel the queued goal!",
-        "forget queued",
-        "  CANCEL   THE QUEUED ONE  ",
+        "cancel all queued",
+        "cancel everything queued",
+        "forget all queued",
+        "forget everything in the queue",
+        "Cancel Everything Queued!",
+        "  cancel everything queued  ",
     ],
 )
-def test_cancel_phrases_are_recognised(transcript: str) -> None:
+def test_cancel_everything_phrases_are_recognised(transcript: str) -> None:
     command = parse_voice_command(transcript)
-    assert not isinstance(command, NotAQueueCommand), command
+    assert isinstance(command, CancelEverythingQueued), command
 
 
 @pytest.mark.parametrize(
@@ -214,6 +237,16 @@ def test_cancel_phrases_are_recognised(transcript: str) -> None:
         "open chrome",
         "stop",
         "cancel",
+        # One-goal phrasing is classifier territory: cancelling *everything*
+        # because the user named one goal is worse than missing the grammar.
+        "forget the queued one",
+        "Forget the queued one.",
+        "cancel the last queued task",
+        "Cancel the queued goal!",
+        "forget queued",
+        "  CANCEL   THE QUEUED ONE  ",
+        "cancel queued 3",
+        "forget the queued email thread",
         "forget the queued one and open Gmail",
         "cancel the queued one please and then open music",
         "",
@@ -287,7 +320,21 @@ def test_facade_enqueue_is_the_barge_in_seam_and_reports_full_honestly() -> None
     assert refusal.goal == "overflow"
 
 
-def test_voice_cancel_removes_the_last_goal_and_emits() -> None:
+def test_facade_enqueue_when_idle_is_honestly_not_queued() -> None:
+    """M-A (final review): the drain loop may have exited between
+    ``sequence_finished()`` and the caller's enqueue; an idle queue degrades
+    to :class:`InvokeNow`, which the bool barge-in seam must NOT surface as
+    "queued" — nothing invokes the goal, so claiming success would be a
+    fabrication."""
+
+    queue = DeferredQueue(id_factory=_Ids("g1"))
+
+    assert queue.enqueue("open music") is False
+    assert isinstance(queue.last_outcome, InvokeNow)
+    assert queue.snapshot().goals == ()
+
+
+def test_voice_cancel_everything_removes_all_goals_and_emits() -> None:
     snapshots: list[QueueSnapshot] = []
     queue = DeferredQueue(emit=snapshots.append, id_factory=_Ids("g1", "g2"))
     queue.sequence_started()
@@ -295,12 +342,32 @@ def test_voice_cancel_removes_the_last_goal_and_emits() -> None:
     queue.request("mute notifications")
     snapshots.clear()
 
+    outcome = queue.voice_cancel("cancel everything queued")
+
+    assert isinstance(outcome, CancelledAll)
+    assert [g.goal for g in outcome.items] == ["open Gmail", "mute notifications"]
+    assert queue.snapshot().goals == ()
+    assert [len(s.goals) for s in snapshots] == [0]
+
+
+def test_voice_cancel_one_goal_phrasing_is_left_for_the_classifier() -> None:
+    """\"forget the queued one\" no longer claims cancel-everything: only an
+    explicit everything-form is a queue command, so the newest-only and
+    specific-goal phrasings reach the interrupt classifier instead of
+    cancelling more than was asked."""
+
+    snapshot: list[QueueSnapshot] = []
+    queue = DeferredQueue(emit=snapshot.append, id_factory=_Ids("g1", "g2"))
+    queue.sequence_started()
+    queue.request("open Gmail")
+    queue.request("mute notifications")
+    snapshot.clear()
+
     outcome = queue.voice_cancel("forget the queued one")
 
-    assert isinstance(outcome, Cancelled)
-    assert outcome.item.goal == "mute notifications"
-    assert [g.goal for g in queue.snapshot().goals] == ["open Gmail"]
-    assert [len(s.goals) for s in snapshots] == [1]
+    assert isinstance(outcome, VoiceIgnored)
+    assert len(queue.snapshot().goals) == 2, "nothing was cancelled"
+    assert snapshot == [], "no fabricated HUD frame"
 
 
 def test_voice_non_command_is_ignored_without_touching_the_queue() -> None:

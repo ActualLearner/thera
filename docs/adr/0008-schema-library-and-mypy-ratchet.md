@@ -58,6 +58,15 @@ exception dumped into app paths** (B2). The mapping policy:
   `warn_unused_ignores = true`, `warn_redundant_casts = true`;
   `disallow_untyped_defs` is **not** global yet — the codebase predates the
   gate and tightening it repo-wide is a separate ratchet PR, not ticket 17).
+- **Deliberate `tests.*` carve-out (milestone-2 follow-up):** the landing
+  configuration keeps `check_untyped_defs = false` for `tests.*` via a
+  per-module override. This is *not* an accident and *not* a general
+  exemption: test doubles predate the gate, and checking untyped test bodies
+  now would surface pre-existing typing debt that would block the landing
+  under the B1 ratchet rule. `thera.*` is checked with untyped defs on. The
+  ratchet applies to `tests.*` too (milestone-2: a PR may not lower
+  *current* strictness, and flipping `tests.*` to `check_untyped_defs =
+  true` is the planned follow-up ticket, not an open-ended exception).
 - Unimportable third-party deps (`python-xlib`, `websocket-client` — no
   stubs) are handled with per-module `ignore_missing_imports` overrides, not
   a global blanket.

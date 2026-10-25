@@ -321,9 +321,14 @@ class XlibConnection:
         return int(keycode)
 
     def _key(self, keys: str) -> None:
-        parts = [part for part in keys.split("+") if part]
-        if not parts:
-            raise X11UnsupportedError("empty key specification")
+        """Tap ``keys`` (e.g. "ctrl+s"); an empty '+' segment is corrupt input
+        and is declared unsupported, never silently dropped (L-3): dropping
+        would turn "ctrl++" into tapping the ctrl modifier alone."""
+        parts = keys.split("+")
+        if any(part == "" for part in parts):
+            raise X11UnsupportedError(
+                f"corrupt key specification {keys!r}: empty '+' segment"
+            )
         names = [_MODIFIER_KEYSYMS.get(part.lower(), part) for part in parts]
         keycodes = [self._keycode(name) for name in names]
         self._tap_keycodes(keycodes)
