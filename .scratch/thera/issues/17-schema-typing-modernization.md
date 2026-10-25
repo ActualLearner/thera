@@ -28,3 +28,19 @@
 - mypy clean at landing: 74 source files, no issues. Product side got `@final` + closed union aliases (`InterruptDecisionUnion`, `StoppingDecision`, `X11AttemptResult`, `TakePendingResult`), nested single-subject matches in the deferred-queue and barge-in reducers (mypy cannot prove tuple-pattern exhaustiveness), an explicit `AssertionError` for the x11 pool's impossible pairs (assert_never was the wrong tool there — the invalid pairs are *meant* to be reachable type-wise), `TypeGuard` `_is_int`, and caller-invariant asserts where an `Optional` was guarded upstream.
 - Tests: 5 exhaustiveness proofs; test doubles annotated/cast at deliberate-misuse sites; 14 stale `type: ignore` comments removed.
 - Suites at merge: **882 pytest · 55 node · contracts 0 lines**; merge commit `40346a8` on `integration/milestone-1`.
+
+**2026-10-25 — final-review close-out:**
+
+- Status **done**; all delivered boxes remain ticked, and the deferred trust
+  boundaries (settings.json, PC-profile load, episodes rows, CDP replies)
+  are deliberately reserved to **milestone 2** per this ticket's own
+  one-boundary-per-PR rule and ADR-0008 §1's consequences.
+- mypy ratchet detail after the M-C fix: the `tests.*`
+  `check_untyped_defs=false` override is documented as a **deliberate
+  landing carve-out with a milestone-2 flip** (ADR-0008 §3 and the
+  `backend/pyproject.toml` comment now agree; previously the ADR was silent
+  while the pyproject comment leaned on it).
+- Exhaustiveness canary strength after M-E/M-F: the classifier_evidence
+  proof now derives the union from the live annotation, and the two
+  ADR-0008 §2 seam wording strings are pinned verbatim in
+  `test_contract_breaks_degrade_with_the_pinned_adr_wording`.

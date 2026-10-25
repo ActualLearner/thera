@@ -30,3 +30,14 @@ Use three layers plus structured PC Memory:
 
 - Daily reset to a new conversation + daily summary — rejected: loses intra-day continuity and still truncates long sessions arbitrarily.
 - Per-message LoRA fine-tuning (weights as memory) — deferred: intriguing but behind the 50% flush in build risk; reconsider post-hackathon as a Compact Summary replacement via Token Factory adapters.
+
+## Addendum (2026-10-25): the shipped Long-Term Store is keyword-only, not vector
+
+The Decision above specifies "SQLite + vector `episodes.db`" with an
+`embedding` field per episode. What shipped in milestone 1 is SQLite FTS5 +
+`LIKE` keyword retrieval and in-house term-frequency ranking — no embedding
+column, no embedding model (B8: the tedium-dominate case was evaluated and
+the dependency deliberately not added; see ticket 12's honest-gaps note).
+`memory_search` degrades honestly (`SearchHits.method` says
+`keyword`/`keyword+date-range`), so nothing overclaims semantic recall.
+Vector recall is a named milestone-2 follow-up, not a silent regression.

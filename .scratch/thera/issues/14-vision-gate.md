@@ -53,6 +53,11 @@ is not wired into a Tier-2 controller (Tier 2 is milestone 2).
   injected seams are verified. A live capture implementation still needs
   grim/gnome-screenshot (or X11) + a display session, and a real vision locator
   call.
+- **No production `VisionRecord` producer.** `ChatLog.vision` has no
+  milestone-1 producer: the Tier-2 controller that would feed it does not
+  exist yet. Today only `backend/scripts/fake_backend.py` emits vision
+  records, which keeps the HUD indicator/popup exercisable and the record
+  contract pinned; the disclosure, not a wiring claim.
 - **No Tier-2 controller wiring.** Milestone 1 has no Tier 2, so `ScreenshotTool`
   is the seam the future controller calls; `LinuxController` still reports
   `screenshot` as `unsupported_tool`. This ticket touches `src-tauri` nowhere
