@@ -464,7 +464,7 @@ def test_grounding_package_never_references_vision():
 
     from pathlib import Path
 
-    for module in ("resolver.py", "cdp.py", "ewmh.py"):
+    for module in ("resolver.py", "cdp.py", "ewmh.py", "atspi.py"):
         source = (Path(grounding_pkg.__file__).parent / module).read_text()
         assert "GroundingMethod.VISION" not in source, f"{module} references vision"
         assert '"screenshot"' not in source, f"{module} references the screenshot tool"
@@ -738,7 +738,7 @@ def test_build_default_resolver_warns_and_degrades_when_cdp_unavailable(monkeypa
         resolver = resolver_module.build_default_resolver(port=9222)
     assert resolver._cdp is None
     assert resolver._wmctrl is not None
-    assert any("EWMH-only" in record.getMessage() for record in caplog.records)
+    assert any("AT-SPI2/EWMH" in record.getMessage() for record in caplog.records)
 
 
 def test_build_default_resolver_warns_when_websocket_client_is_missing(monkeypatch, caplog):
@@ -762,4 +762,4 @@ def test_build_default_resolver_warns_when_websocket_client_is_missing(monkeypat
     assert resolver._wmctrl is not None
     messages = " ".join(record.getMessage() for record in caplog.records)
     assert "websocket-client" in messages
-    assert "EWMH-only" in messages
+    assert "AT-SPI2/EWMH" in messages

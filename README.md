@@ -70,7 +70,7 @@ Mic 🎙 → Parakeet (STT, Nebius) → Tier 1 Nano (ActionSequence JSON)
 - **Desktop Shell** — Tauri + WebKitGTK, system tray + floating HUD
 - **Agent Backend** — Python sidecar (audio, wake word `openWakeWord`, planning, memory)
 - **Memory** — `PC Memory` (always sent) + `Compact Summary` + `Live Window` (flushed at 50% context) + `Long-Term Store` (SQLite+vector, `memory_search` only)
-- **Stack** — NVIDIA Parakeet + Nemotron-Nano/Super/Ultra via Nebius Token Factory + Tavily
+- **Stack** — NVIDIA Parakeet + Nemotron-Nano/Super/Ultra via Nebius Token Factory
 
 > Full language and decisions: [`CONTEXT.md`](CONTEXT.md) · [`docs/adr/`](docs/adr/) · [PRD](.scratch/thera/spec.md)
 
@@ -89,7 +89,7 @@ npm install
 npm run tauri dev
 ```
 
-> **Nebius setup:** Set `NEBIUS_API_KEY` and `TAVILY_API_KEY` in `.env`. See [`.env.example`](.env.example).
+> **Nebius setup:** Set `NEBIUS_API_KEY` in `.env`. See [`.env.example`](.env.example).
 
 ## 💼 Commercial
 

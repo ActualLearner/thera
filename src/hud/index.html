@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Thera</title>
     <link rel="stylesheet" href="./hud.css" />
+    <link rel="stylesheet" href="./vision.css" />
   </head>
   <body>
     <main class="hud" id="hud" data-state="listening" data-tone="idle">
@@ -17,6 +18,12 @@
       </header>
 
       <p class="hud__transcript" id="transcript" hidden></p>
+
+      <section class="hud__panel" aria-labelledby="chat-heading">
+        <h2 class="hud__panel-title" id="chat-heading">Chat</h2>
+        <ol class="hud__chat" id="chat" aria-live="polite"></ol>
+        <p class="hud__empty" id="chat-empty">Nothing yet.</p>
+      </section>
 
       <section class="hud__panel" aria-labelledby="log-heading">
         <h2 class="hud__panel-title" id="log-heading">Execution log</h2>

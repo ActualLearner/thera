@@ -71,22 +71,39 @@ pub struct QueueSnapshot {
     pub goals: Vec<QueueGoal>,
 }
 
+/// A chat/audit record frame: `{"chat": {...}}` (ticket 15).
+///
+/// The record schema — a tagged union discriminated by `kind` — is owned by
+/// `backend/thera/chatlog.py` and validated by `src/hud/chat.js`. The shell is
+/// deliberately a relay here: mirroring the union in Rust would be a second
+/// hand-transcribed schema that could silently drop a record kind the backend
+/// adds later (A8). The payload stays opaque so every well-formed record
+/// reaches the HUD.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatFrame {
+    pub chat: serde_json::Value,
+}
+
 /// Any single JSON line the Agent Backend may put on stdout.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum BackendFrame {
     Event(HudEvent),
     Queue(QueueSnapshot),
+    Chat(ChatFrame),
 }
 
 /// Name of the Tauri event channel carrying [`QueueSnapshot`]s to the HUD
 /// Deferred Queue panel.
 pub const QUEUE_EVENT_CHANNEL: &str = "queue-event";
 
+/// Name of the Tauri event channel carrying [`ChatFrame`]s to the HUD chat.
+pub const CHAT_EVENT_CHANNEL: &str = "chat-event";
+
 /// Best-effort parse of one backend stdout line into a [`BackendFrame`].
 ///
-/// Lines that are not JSON, or are JSON that is neither a HudEvent nor a
-/// queue snapshot, are ignored (logged upstream, never fatal).
+/// Lines that are not JSON, or are JSON that is neither a HudEvent, a queue
+/// snapshot, nor a chat frame, are ignored (logged upstream, never fatal).
 pub fn parse_backend_frame(line: &str) -> Option<BackendFrame> {
     if !line.starts_with('{') {
         return None;
@@ -94,6 +111,7 @@ pub fn parse_backend_frame(line: &str) -> Option<BackendFrame> {
     match serde_json::from_str::<BackendFrame>(line) {
         Ok(frame @ BackendFrame::Event(_)) => Some(frame),
         Ok(frame @ BackendFrame::Queue(_)) => Some(frame),
+        Ok(frame @ BackendFrame::Chat(_)) => Some(frame),
         Err(_) => None,
     }
 }
@@ -226,7 +244,7 @@ mod tests {
             _ => panic!("expected event frame"),
         }
         assert!(parse_backend_frame("plain log line").is_none());
-        // An object that is neither a HudEvent nor a queue snapshot is noise.
+        // An object that is none of the known frames is noise.
         assert!(parse_backend_frame("{\"not\":\"a frame\"}").is_none());
     }
 
@@ -257,6 +275,28 @@ mod tests {
             Some(BackendFrame::Queue(q)) => assert!(q.goals.is_empty()),
             _ => panic!("expected empty queue frame"),
         }
+    }
+
+    #[test]
+    fn a_chat_frame_line_parses_and_keeps_the_record_payload() {
+        let frame = parse_backend_frame(
+            "{\"chat\":{\"id\":\"r1\",\"timestamp\":10.5,\"kind\":\"verdict\",\"succeeded\":true,\"detail\":null}}",
+        )
+        .unwrap();
+        match frame {
+            BackendFrame::Chat(chat) => {
+                assert_eq!(chat.chat["id"], "r1");
+                assert_eq!(chat.chat["kind"], "verdict");
+                assert_eq!(chat.chat["succeeded"], true);
+            }
+            _ => panic!("expected chat frame"),
+        }
+        // A chat frame is not a HudEvent or a queue snapshot (nothing dropped
+        // or misclassified by the untagged union).
+        assert!(matches!(
+            parse_backend_frame("{\"chat\":{\"id\":\"r2\",\"kind\":\"transcript\"}}"),
+            Some(BackendFrame::Chat(_))
+        ));
     }
 
     #[test]

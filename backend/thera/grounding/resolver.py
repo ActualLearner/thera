@@ -4,7 +4,7 @@ screenshot.
 Ordering is capability-first (ADR-0006): when a `CapabilityProfile` for the
 app is supplied, rungs the profile says are unavailable are skipped entirely.
 Without a profile we walk the waterfall: DOM via CDP -> Chrome AX tree via CDP
--> EWMH.
+-> AT-SPI2 -> EWMH.
 
 Vision is deliberately *not* here (ADR-0005): the resolver's job is the fast
 path, and the Tier-2 `screenshot` tool is a separate ticket. A total miss is
@@ -20,9 +20,20 @@ must not have to catch transport errors.
 from __future__ import annotations
 
 import logging
-from typing import Callable
+from typing import Callable, assert_never
 
 from thera.contracts import CapabilityProfile, GroundingMethod, GroundingResult
+from thera.grounding.atspi import (
+    AtspiAvailable,
+    AtspiClient,
+    AtspiError,
+    AtspiHit,
+    AtspiMiss,
+    AtspiProbeError,
+    AtspiUnavailable,
+    describe_capability,
+    describe_lookup,
+)
 from thera.grounding.cdp import CdpClient, CdpError
 from thera.grounding.ewmh import (
     FrameGeometry,
@@ -38,7 +49,12 @@ from thera.grounding.ewmh import (
 logger = logging.getLogger(__name__)
 
 #: Rungs in waterfall order, as `GroundingMethod` values.
-_LADDER = (GroundingMethod.DOM, GroundingMethod.AX_TREE, GroundingMethod.EWMH)
+_LADDER = (
+    GroundingMethod.DOM,
+    GroundingMethod.AX_TREE,
+    GroundingMethod.AT_SPI2,
+    GroundingMethod.EWMH,
+)
 
 #: The App-Capabilities read seam (ADR-0006 layer 2): a callable taking the app
 #: name and returning that app's `CapabilityProfile`, or `None` when the
@@ -48,7 +64,7 @@ CapabilitySource = Callable[..., "CapabilityProfile | None"]
 
 
 class Resolver:
-    """Capability-first grounding over DOM -> AX tree -> EWMH.
+    """Capability-first grounding over DOM -> AX tree -> AT-SPI2 -> EWMH.
 
     Args:
         cdp: CDP client for the DOM and AX rungs. `None` disables both.
@@ -63,6 +79,10 @@ class Resolver:
             degraded to `None` — dead/corrupt capability data claims nothing.
             An explicit `profile` argument to `resolve` always wins and skips
             the source.
+        atspi: AT-SPI2 client for the native-a11y rung. `None` disables it.
+            Its injectable capability probe decides whether the machine can
+            serve the rung at all; a probe that is unavailable or fails skips
+            the rung with a labelled log reason.
 
     Caching is deliberate and two-layered. The resolver itself caches
     **nothing**: every `resolve` call walks the rungs live, because a point
@@ -77,6 +97,7 @@ class Resolver:
         cdp: CdpClient | None = None,
         wmctrl: WmctrlClient | None = None,
         capabilities: CapabilitySource | None = None,
+        atspi: AtspiClient | None = None,
     ) -> None:
         if capabilities is not None and not callable(capabilities):
             raise ValueError(
@@ -86,17 +107,23 @@ class Resolver:
         self._cdp = cdp
         self._wmctrl = wmctrl
         self._capabilities = capabilities
+        self._atspi = atspi
 
     def rung_order(self, profile: CapabilityProfile | None) -> tuple[GroundingMethod, ...]:
         """The rungs to try, in order, for `profile`.
 
-        With no profile the full ladder runs. With a profile, rungs the profile
-        marks unavailable are dropped: `has_dom=False` removes DOM, and
-        `has_a11y=False` removes the AX tree. EWMH has no profile flag (it is
-        window-manager state, always present on X11) and so always remains —
-        including for canvas profiles, where ADR-0006's example skips rungs 1-4
-        but frame-button actions still apply (deliberate ticket-06 deviation;
-        see the ADR addendum dated 2026-10-19).
+        With no profile the full ladder runs: DOM -> AX tree -> AT-SPI2 ->
+        EWMH. With a profile, rungs the profile marks unavailable are dropped:
+        `has_dom=False` removes DOM, and `has_a11y=False` removes both the AX
+        tree and AT-SPI2. AT-SPI2 is included only when the profile says the
+        app has an accessibility tree **and** has no DOM (`has_a11y=True,
+        has_dom=False`): a DOM-capable app is a browser/webview, which
+        ADR-0006's chromium example grounds through DOM then AX and never
+        through AT-SPI2. EWMH has no profile flag (it is window-manager state,
+        always present on X11) and so always remains — including for canvas
+        profiles, where ADR-0006's example skips rungs 1-4 but frame-button
+        actions still apply (deliberate ticket-06 deviation; see the ADR
+        addendum dated 2026-10-19).
         """
         if profile is None:
             return _LADDER
@@ -105,6 +132,8 @@ class Resolver:
             order.append(GroundingMethod.DOM)
         if profile.has_a11y:
             order.append(GroundingMethod.AX_TREE)
+        if profile.has_a11y and not profile.has_dom:
+            order.append(GroundingMethod.AT_SPI2)
         order.append(GroundingMethod.EWMH)
         return tuple(order)
 
@@ -124,7 +153,8 @@ class Resolver:
             window_hint: title substring of the app window to act on. It is
                 forwarded to each CDP call under a private key for future
                 scoping; the current transport ignores it for page selection
-                (page choice happens in `discover_page_websocket_url`) and the
+                (page choice happens in `discover_page_websocket_url`). The
+                AT-SPI2 rung uses it to select the accessible frame, and the
                 EWMH rung uses it to find the window.
             profile: optional `CapabilityProfile` constraining rungs. Always
                 tried before `capabilities`; pass one when the caller already
@@ -138,14 +168,18 @@ class Resolver:
         Returns:
             `GroundingResult(found=True, x, y, method=...)` on success, or
             `GroundingResult(found=False)` when nothing locates the target —
-            the caller routes that to the Vision Gate. No exception escapes
-            this method: every rung failure degrades to a miss.
+            the caller routes that to the Vision Gate. No machine/data failure
+            escapes this method: every rung failure degrades to a miss. An
+            internal invariant violation (an unhandled tagged-union variant)
+            still crashes loudly per B5.
         """
         if profile is None and self._capabilities is not None and app is not None:
             profile = self._profile_for(app)
         for method in self.rung_order(profile):
             if method is GroundingMethod.EWMH:
                 result = self._try_ewmh(target, window_hint)
+            elif method is GroundingMethod.AT_SPI2:
+                result = self._try_atspi(target, window_hint)
             else:
                 result = self._try_cdp(method, target, window_hint)
             if result is not None:
@@ -158,10 +192,15 @@ class Resolver:
         A source that raises, or that returns anything other than a
         `CapabilityProfile`/`None` (e.g. a raw `dict` from a stale store),
         claims nothing: we return `None` so the full waterfall runs. This keeps
-        the "no exception escapes `resolve`" contract.
+        the "no machine failure escapes `resolve`" contract.
         """
+        # Only resolve()'s capability-first path calls this, and only after
+        # checking `self._capabilities is not None` (B5: caller invariant,
+        # asserted here so the optional source narrows).
+        capabilities = self._capabilities
+        assert capabilities is not None
         try:
-            result = self._capabilities(app)
+            result = capabilities(app)
         except Exception:  # noqa: BLE001 - corrupt capability data claims nothing
             return None
         if result is None or isinstance(result, CapabilityProfile):
@@ -190,6 +229,47 @@ class Resolver:
             GroundingMethod.DOM if point.method == "dom" else GroundingMethod.AX_TREE
         )
         return GroundingResult(found=True, x=point.x, y=point.y, method=grounding_method)
+
+    def _try_atspi(self, target: str, window_hint: str | None) -> GroundingResult | None:
+        """Try the AT-SPI2 rung, gated by the injected capability probe.
+
+        The probe is the machine-level check (bindings + a11y bus); the profile
+        already decided whether the *app* warrants this rung. An unavailable or
+        failing probe skips the rung with a labelled reason, and a failed tree
+        read degrades to a miss — neither reaches the caller as an exception.
+        """
+        client = self._atspi
+        if client is None:
+            return None
+
+        capability = client.capability()
+        match capability:
+            case AtspiAvailable():
+                pass
+            case AtspiUnavailable():
+                logger.info("AT-SPI2 rung skipped: %s", describe_capability(capability))
+                return None
+            case AtspiProbeError():
+                logger.warning(
+                    "AT-SPI2 rung skipped: %s", describe_capability(capability)
+                )
+                return None
+            case _:
+                assert_never(capability)
+
+        lookup = client.find_element(target, window_hint)
+        match lookup:
+            case AtspiHit(x=x, y=y):
+                return GroundingResult(
+                    found=True, x=x, y=y, method=GroundingMethod.AT_SPI2
+                )
+            case AtspiMiss():
+                return None
+            case AtspiError():
+                logger.info("AT-SPI2 rung miss: %s", describe_lookup(lookup))
+                return None
+            case _:
+                assert_never(lookup)
 
     def _try_ewmh(self, target: str, window_hint: str | None) -> GroundingResult | None:
         if self._wmctrl is None or not window_hint:
@@ -231,16 +311,21 @@ class Resolver:
 
 
 def build_default_resolver(
-    port: int = 9222, capabilities: CapabilitySource | None = None
+    port: int = 9222,
+    capabilities: CapabilitySource | None = None,
+    atspi: AtspiClient | None = None,
 ) -> Resolver:
-    """Construct a resolver wired to a real Chrome and a real `wmctrl`.
+    """Construct a resolver wired to a real Chrome, `wmctrl`, and AT-SPI2.
 
     Kept as an explicit factory so importing this module (and constructing a
     test resolver) never touches the network or spawns a process.
 
     `capabilities` is the App-Capabilities source consulted on
-    `resolve(app=...)`; see `Resolver` for its contract.
+    `resolve(app=...)`; see `Resolver` for its contract. `atspi` overrides the
+    real AT-SPI2 client (the default is `PyatspiAccess` plus the read-only
+    `probe_pyatspi` capability check; both do no I/O at construction).
     """
+    from thera.grounding.atspi import PyatspiAccess, probe_pyatspi
     from thera.grounding.cdp import WebSocketTransport, discover_page_websocket_url
 
     try:
@@ -248,14 +333,22 @@ def build_default_resolver(
         cdp = CdpClient(WebSocketTransport(ws_url))
     except CdpError as exc:
         # No browser (or no `websocket-client`) right now; the DOM + AX rungs
-        # are disabled and the resolver degrades to EWMH-only. Never silent:
-        # the reason is logged so a missing dependency is diagnosable.
+        # are disabled and the resolver degrades to the native rungs. Never
+        # silent: the reason is logged so a missing dependency is diagnosable.
         logger.warning(
-            "DOM+AX grounding rungs disabled (%s); falling back to EWMH-only grounding",
+            "DOM+AX grounding rungs disabled (%s); continuing with AT-SPI2/EWMH",
             exc,
         )
         cdp = None
-    return Resolver(cdp=cdp, wmctrl=WmctrlClient(), capabilities=capabilities)
+    atspi_client = atspi if atspi is not None else AtspiClient(
+        PyatspiAccess(), probe=probe_pyatspi
+    )
+    return Resolver(
+        cdp=cdp,
+        wmctrl=WmctrlClient(),
+        capabilities=capabilities,
+        atspi=atspi_client,
+    )
 
 
 __all__ = ["CapabilitySource", "Resolver", "build_default_resolver"]

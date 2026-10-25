@@ -6,6 +6,8 @@ injected, so the whole slice runs with a fake controller and a stub planner.
 
 from __future__ import annotations
 
+from typing import Any
+
 from thera.audio.stt import TranscriptEvent
 from thera.contracts import ActionSequence, HudEvent, HudState, Step
 from thera.execution.executor import Executor
@@ -63,7 +65,9 @@ def _pipeline(
     planner = StubPlanner(sequence)
     controller = controller or RecordingController()
     events: list[HudEvent] = []
-    kwargs = {"min_confidence": min_confidence} if min_confidence is not None else {}
+    kwargs: dict[str, Any] = (
+        {"min_confidence": min_confidence} if min_confidence is not None else {}
+    )
     pipeline = Pipeline(
         stt=FakeSTT(transcript),
         planner=planner,

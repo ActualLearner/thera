@@ -200,7 +200,7 @@ def test_non_string_allowlist_entries_are_constructor_misuse():
         CommandPolicy(allowed={"echo", ""})
 
     with pytest.raises(ValueError):
-        CommandPolicy(allowed={"echo", 7})  # type: ignore[arg-type]
+        CommandPolicy(allowed={"echo", 7})
 
 
 @pytest.mark.parametrize(

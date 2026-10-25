@@ -16,6 +16,9 @@ from __future__ import annotations
 import json
 import logging
 import math
+from typing import Any, cast
+
+import httpx
 
 import pytest
 
@@ -56,7 +59,7 @@ class FakeResponse:
 class FakeHttpClient:
     """The seam that keeps tests network-free."""
 
-    def __init__(self, response: FakeResponse | Exception) -> None:
+    def __init__(self, response: FakeResponse | Exception | None) -> None:
         self.response = response
         self.calls: list[dict] = []
 
@@ -115,13 +118,19 @@ def _answers_response(**answers: dict) -> FakeResponse:
     )
 
 
+def _transport(client: JevClassifierClient) -> httpx.Client:
+    """The built transport is a real httpx.Client; the `_HttpClient` protocol
+    deliberately hides timeout/close, which these tests assert on."""
+    return cast(httpx.Client, client._http)
+
+
 def _client(
     response: FakeResponse | Exception | None = None,
     api_key: str = "test-key",
     http_client: FakeHttpClient | None = None,
     **kwargs,
 ) -> JevClassifierClient:
-    defaults: dict = {
+    defaults: dict[str, Any] = {
         "http_client": http_client if http_client is not None else FakeHttpClient(response),
         "clock": FakeClock(),
         "api_key": api_key,
@@ -238,20 +247,20 @@ def test_custom_timeout_reaches_the_real_transport() -> None:
     client = JevClassifierClient(timeout=5.0, api_key="k")
     try:
         assert client.timeout == 5.0
-        assert client._http.timeout.connect == pytest.approx(5.0)
+        assert _transport(client).timeout.connect == pytest.approx(5.0)
     finally:
-        client._http.close()
+        _transport(client).close()
 
 
 def test_default_timeout_is_the_documented_cap() -> None:
     """Without a custom value the built transport carries the 2s cap."""
     client = JevClassifierClient(api_key="k")
     try:
-        assert client._http.timeout.connect == pytest.approx(
+        assert _transport(client).timeout.connect == pytest.approx(
             DEFAULT_CLASSIFIER_TIMEOUT_S
         )
     finally:
-        client._http.close()
+        _transport(client).close()
 
 
 def test_all_timeout_fields_follow_the_custom_value() -> None:
@@ -259,9 +268,9 @@ def test_all_timeout_fields_follow_the_custom_value() -> None:
     client = JevClassifierClient(timeout=1.5, api_key="k")
     try:
         for field in ("connect", "read", "write", "pool"):
-            assert getattr(client._http.timeout, field) == pytest.approx(1.5)
+            assert getattr(_transport(client).timeout, field) == pytest.approx(1.5)
     finally:
-        client._http.close()
+        _transport(client).close()
 
 
 # --------------------------------------------------------------------------
@@ -319,6 +328,38 @@ def test_corrupt_or_empty_bodies_degrade(payload) -> None:
     assert client.is_complete("open you") is False
 
 
+@pytest.mark.parametrize(
+    ("payload", "expected_reason"),
+    [
+        (None, "classifier response is not a JSON object: NoneType"),
+        ([], "classifier response is not a JSON object: list"),
+        ({}, "classifier response missing 'answers' map"),
+    ],
+)
+def test_contract_breaks_degrade_with_the_pinned_adr_wording(
+    payload: Any, expected_reason: str
+) -> None:
+    """ADR-0008 §2's mapping policy *claims* the schema conversion preserves
+    the pre-conversion degraded wording because "tests pin those strings".
+    These are the pins: a 200 whose body breaks the vendor contract degrades
+    with exactly this string (the seam's two deliberate reasons, verbatim),
+    so the wording cannot drift through a schema conversion unnoticed.
+
+    Note the mirror of this constraint (out of scope in ADR-0008): the
+    per-question validators below ADR-0008 §"Out of scope" keep pinning
+    their own strings; this test owns only the seam-level contract break.
+    """
+
+    completeness = _client(FakeResponse(200, payload)).completeness_detailed("open you")
+    interrupt = _client(FakeResponse(200, payload)).classify_interrupt_detailed("stop")
+
+    assert completeness.degraded is True
+    assert completeness.complete is False
+    assert interrupt.degraded is True
+    assert completeness.degraded_reason == expected_reason
+    assert interrupt.degraded_reason == expected_reason
+
+
 def test_missing_answer_for_question_degrades() -> None:
     client = _client(FakeResponse(200, {"answers": {}}))
     assert client.classify_interrupt("stop") is InterruptLabel.IGNORE
@@ -329,6 +370,7 @@ def test_degraded_reason_is_recorded_on_the_verdict() -> None:
     client = _client(_answers_response(interrupt=_choice_answer("wat")))
     verdict = client.classify_interrupt_detailed("stop")
     assert verdict.degraded is True
+    assert verdict.degraded_reason is not None
     assert "unknown interrupt choice" in verdict.degraded_reason
 
 
@@ -348,6 +390,7 @@ def test_key_missing_degrades_not_raises(monkeypatch) -> None:
     assert client.classify_interrupt("stop") is InterruptLabel.IGNORE
     assert client.is_complete("open you") is False
     verdict = client.classify_interrupt_detailed("stop")
+    assert verdict.degraded_reason is not None
     assert "TYPESAFE_API_KEY is not set" in verdict.degraded_reason
 
 
@@ -419,7 +462,7 @@ def test_bad_threshold_raises() -> None:
 
 def test_non_string_api_key_raises() -> None:
     with pytest.raises(ValueError):
-        JevClassifierClient(api_key=123)
+        JevClassifierClient(api_key=cast(str, 123))  # deliberately the wrong type
 
 
 def test_unknown_question_key_raises_value_error() -> None:

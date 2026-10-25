@@ -18,11 +18,12 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 import httpx
 
-from thera.contracts import TIER1_TOOLS, ActionSequence, Step
+from thera.contracts import TIER1_TOOLS, ActionSequence, Step, Tool
+from thera.memory.search import MemorySearchService
 
 #: Sensible default model alias. Nebius Token Factory resolves these; if the id
 #: drifts, set NEBIUS_TIER1_MODEL. We do not hardcode a dated snapshot.
@@ -73,6 +74,10 @@ Rules:
   - bash: {"command": "<single command>"} — a small deny-by-default allow-list
     applies; chaining, substitution and redirection are rejected
   - gui_click: {"target": "<visible label>", "window_hint": "<title substring>"}
+  - memory_search: {"query": "<keywords>"} — planning-time recall. When the user
+    references a past turn or a date outside the Live Window/Compact Summary,
+    a memory_search result (or an explicit no-result note) is supplied in the
+    user message; use it and never invent an episode.
 - Never use a tool outside the allowed list. Never emit a screenshot step.
 - If the request is ambiguous, return your best single-step guess with a low
   confidence rather than an empty sequence."""
@@ -120,6 +125,7 @@ class Tier1Planner:
         model: str | None = None,
         http_client: _HttpClient | None = None,
         timeout: float = DEFAULT_PLAN_TIMEOUT_S,
+        memory: MemorySearchService | None = None,
     ) -> None:
         self.api_key = api_key if api_key is not None else os.getenv("NEBIUS_API_KEY", "")
         self.base_url = (
@@ -134,6 +140,7 @@ class Tier1Planner:
         )
         self.timeout = timeout
         self._http = http_client or httpx.Client(timeout=timeout)
+        self._memory = memory
 
     # -- public API --------------------------------------------------------
 
@@ -142,13 +149,23 @@ class Tier1Planner:
 
         Raises PlannerError on any failure — missing credentials, transport
         error, malformed model JSON, or schema violation.
+
+        When a :class:`MemorySearchService` is injected, the deterministic
+        implicit trigger runs first and its hits/miss note are folded into the
+        user message. Memory is a data seam: a failed recall is already a
+        labelled ``SearchMiss`` and never turns planning into a crash.
         """
         if not self.api_key:
             raise PlannerError(
                 "NEBIUS_API_KEY is not set; cannot call Nebius Token Factory"
             )
 
-        request_body = self._build_request(transcript, pc_profile)
+        memory_context = (
+            self._memory.planning_context(transcript)
+            if self._memory is not None
+            else None
+        )
+        request_body = self._build_request(transcript, pc_profile, memory_context)
         try:
             response = self._post(request_body)
         except PlannerError:
@@ -162,7 +179,12 @@ class Tier1Planner:
 
     # -- internals ---------------------------------------------------------
 
-    def _build_request(self, transcript: str, pc_profile: dict | None) -> dict:
+    def _build_request(
+        self,
+        transcript: str,
+        pc_profile: dict | None,
+        memory_context: str | None = None,
+    ) -> dict:
         user_content = transcript
         if pc_profile is not None:
             user_content = (
@@ -170,6 +192,8 @@ class Tier1Planner:
                 f"PC profile (installed apps and capabilities):\n"
                 f"{json.dumps(pc_profile, ensure_ascii=False)}"
             )
+        if memory_context:
+            user_content = f"{user_content}\n\n{memory_context}"
         return {
             "model": self.model,
             "messages": [
@@ -249,7 +273,11 @@ class Tier1Planner:
                 raise PlannerError(
                     "malformed step in model JSON: 'args' must be an object"
                 )
-            steps.append(Step(tool=tool, args=args))
+            # The Literal tool set is enforced downstream by
+            # validate_sequence; parse time only guarantees the value is a
+            # string, so this cast documents that contract split instead of
+            # adding a second, differently-worded rejection here.
+            steps.append(Step(tool=cast(Tool, tool), args=args))
 
         return ActionSequence(
             steps=steps,

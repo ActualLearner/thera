@@ -13,7 +13,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: echo "scaffold stage — tests land with implementation tickets"
+      - run: pip install -e '.[dev]'
+        working-directory: backend
+      - name: pytest
+        run: python -m pytest -q
+        working-directory: backend
+      - name: mypy (B1 gate, ADR-0008)
+        run: python -m mypy
+        working-directory: backend
 
   desktop:
     runs-on: ubuntu-latest
@@ -21,5 +28,26 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
-      - run: echo "scaffold stage — build lands with implementation tickets"
+          # Glob patterns in `node --test` require Node 21+; the test script passes one.
+          node-version: "22"
+      - run: npm test
+
+  rust:
+    # H-C: `src-tauri` had no CI presence — its CHECK/test gate lived only in
+    # ticket docs. cargo check + cargo test run here; fmt/clippy are NOT part
+    # of this gate (house style keeps lint gates out of this repo's Rust seam).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev pkg-config
+      - name: cargo check (all targets)
+        run: cargo check --all-targets
+        working-directory: src-tauri
+      - name: cargo test
+        run: cargo test
+        working-directory: src-tauri

@@ -282,11 +282,17 @@ class EpisodeStore:
         roll from a stale prior.
         """
 
+        summarizer = self._summarizer
+        # _schedule_summary only schedules this hook when a summarizer exists;
+        # the closure captures the narrowed callable instead of re-reading the
+        # Optional attribute (B5: caller invariant, asserted here).
+        assert summarizer is not None
+
         def refresh() -> None:
             with self._summary_lock:
                 try:
                     digest = self._summary_digest(self.compact_summary(), window)
-                    text = self._summarizer(digest)
+                    text = summarizer(digest)
                     if isinstance(text, str) and text.strip():
                         self._write_summary(text)
                 except Exception:
@@ -326,6 +332,58 @@ class EpisodeStore:
             return []
         with self._lock:
             rows = self._search_rows(query.strip(), limit)
+        return [ep for ep in (self._episode_from_row(r) for r in rows) if ep is not None]
+
+    def search_between(
+        self,
+        query: str,
+        start: float,
+        end: float,
+        limit: int = 5,
+    ) -> list[Episode]:
+        """Keyword search restricted to ``start <= timestamp < end``.
+
+        This is the date-scoped recall path ("the assignment from Thursday"):
+        a time reference becomes a half-open interval, so an episode that does
+        not carry the word "Thursday" is still found by its timestamp. An
+        empty query with a valid interval is a pure date scan, not a miss.
+        ``[]`` for a reversed/empty interval, never an error.
+        """
+        if limit <= 0 or start >= end:
+            return []
+        with self._lock:
+            rows = self._search_rows(
+                (query or "").strip(), limit, start=start, end=end
+            )
+        return [ep for ep in (self._episode_from_row(r) for r in rows) if ep is not None]
+
+    def recent(self, limit: int = 20) -> list[Episode]:
+        """The newest persisted episodes, newest first (deictic resolution).
+
+        The Live Window is *not* included: callers hold that in memory and
+        pass it alongside, so an unflushed turn is never missed and a flushed
+        one is never duplicated here.
+        """
+        if limit <= 0:
+            return []
+        with self._lock:
+            conn = self._conn
+            if conn is None:
+                self._ensure_db()
+                conn = self._conn
+            if conn is None:
+                return []
+            try:
+                rows = list(
+                    conn.execute(
+                        "SELECT timestamp, transcript, sequence_json, results_json "
+                        "FROM episodes ORDER BY timestamp DESC, id DESC LIMIT ?",
+                        (limit,),
+                    )
+                )
+            except sqlite3.Error:
+                self._conn = None
+                return []
         return [ep for ep in (self._episode_from_row(r) for r in rows) if ep is not None]
 
     # -- SQLite plumbing -----------------------------------------------------
@@ -377,7 +435,14 @@ class EpisodeStore:
             self._conn = None  # drop the handle; the next op reconnects
             return False
 
-    def _search_rows(self, query: str, limit: int) -> list[tuple]:
+    def _search_rows(
+        self,
+        query: str,
+        limit: int,
+        *,
+        start: float | None = None,
+        end: float | None = None,
+    ) -> list[tuple]:
         conn = self._conn
         if conn is None:
             self._ensure_db()
@@ -388,15 +453,18 @@ class EpisodeStore:
             "SELECT e.timestamp, e.transcript, e.sequence_json, e.results_json "
             "FROM episodes AS e "
         )
+        range_sql, range_params = self._range_clause(start, end)
+        terms = query.split()
         try:
-            if self._fts:
+            if self._fts and terms:
                 rows = list(
                     conn.execute(
                         qualified
                         + "JOIN episode_fts ON episode_fts.rowid = e.id"
                         + " WHERE episode_fts MATCH ?"
+                        + range_sql
                         + " ORDER BY e.timestamp DESC, e.id DESC LIMIT ?",
-                        (self._fts_query(query), limit),
+                        (self._fts_query(query), *range_params, limit),
                     )
                 )
                 if rows:
@@ -404,20 +472,39 @@ class EpisodeStore:
                 # FTS matched nothing: fall through to LIKE so a query the
                 # tokenizer would drop (punctuation, quoted text) still uses
                 # the plain comparison.
+            predicates = ["lower(transcript) LIKE ? ESCAPE '\\'"] * len(terms)
+            params: list = self._like_params(query)
+            if range_sql:
+                predicates.append(range_sql.removeprefix(" AND "))
+                params.extend(range_params)
+            where = ("WHERE " + " AND ".join(predicates)) if predicates else ""
             return list(
                 conn.execute(
                     qualified
-                    + "WHERE "
-                    + " AND ".join(
-                        ["lower(transcript) LIKE ? ESCAPE '\\'"] * len(query.split())
-                    )
+                    + where
                     + " ORDER BY e.timestamp DESC, e.id DESC LIMIT ?",
-                    self._like_params(query) + [limit],
+                    (*params, limit),
                 )
             )
         except sqlite3.Error:
             self._conn = None
             return []
+
+    @staticmethod
+    def _range_clause(
+        start: float | None, end: float | None
+    ) -> tuple[str, list[float]]:
+        clauses: list[str] = []
+        params: list[float] = []
+        if start is not None:
+            clauses.append("e.timestamp >= ?")
+            params.append(start)
+        if end is not None:
+            clauses.append("e.timestamp < ?")
+            params.append(end)
+        if not clauses:
+            return "", params
+        return " AND " + " AND ".join(clauses), params
 
     @staticmethod
     def _fts_query(query: str) -> str:
