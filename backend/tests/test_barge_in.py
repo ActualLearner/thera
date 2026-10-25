@@ -391,6 +391,25 @@ def test_enqueue_without_a_queue_hook_is_honestly_unapplied() -> None:
     assert token.requested is False
 
 
+def test_an_enqueue_the_queue_refuses_is_reported_not_queued() -> None:
+    """M-A: an idle-queue InvokeNow degrades the bool seam to False, so the
+    barge-in outcome must say the goal was NOT queued — never a fabricated
+    success while nothing will invoke it."""
+
+    def refusing(goal: str) -> bool:
+        return False
+
+    controller, _, _, _ = _controller(InterruptLabel.ENQUEUE, enqueue=refusing)
+    controller.execution_started()
+
+    outcome = controller.observe("when you're done, open music")
+
+    assert isinstance(outcome.decision, Enqueue)
+    assert outcome.enqueued is False
+    assert outcome.detail is not None
+    assert "not queued" in outcome.detail
+
+
 def test_a_dead_classifier_degrades_to_ignore_and_never_aborts() -> None:
     controller, classifier, kill, token = _controller(RuntimeError("transport down"))
     controller.execution_started()

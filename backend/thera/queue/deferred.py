@@ -15,16 +15,21 @@ Two labelled degradations matter:
 
 * asking to enqueue while Thera is genuinely idle degrades to **Invoke**
   (:class:`InvokeNow`), per ADR-0003 — the caller must run the goal now, not
-  park it. "Idle" here means nothing executing *and* nothing already deferred;
-  if deferred work exists, a new goal joins the FIFO instead of jumping it.
+  park it, and this seam's *bool* form (:meth:`DeferredQueue.enqueue`) reports
+  that as "not queued" rather than pretending the goal was parked. "Idle"
+  here means nothing executing *and* nothing already deferred; if deferred
+  work exists, a new goal joins the FIFO instead of jumping it.
 * a full queue drops the new goal with a stated ``reason`` (:class:`Dropped`).
 
-Voice cancel ("forget the queued one") is a small pre-classifier grammar:
+Voice cancel ("cancel everything queued") is a small pre-classifier grammar:
 the frozen :class:`~thera.contracts.InterruptLabel` set has no cancel label, so
 the audio/STT side checks :func:`parse_voice_command` before handing an
-utterance to the interrupt classifier. HUD clicks arrive as the sidecar's
-``cancel_goal`` JSON command (see ``src-tauri/src/ipc.rs``); both routes end at
-:meth:`DeferredQueue.cancel` / :meth:`DeferredQueue.cancel_last`.
+utterance to the interrupt classifier — but **only** an explicit
+cancel-everything form is intercepted; one-goal or specific-goal phrasing
+("forget the queued one") is classifier territory, since acting on more than
+was asked is worse than missing the grammar. HUD clicks arrive as the
+sidecar's ``cancel_goal`` JSON command (see ``src-tauri/src/ipc.rs``); both
+routes end at :meth:`DeferredQueue.cancel` / :meth:`DeferredQueue.cancel_all`.
 
 Threading: barge-in enqueues from the audio/STT thread, the HUD cancels from
 the shell bridge, and the Pipeline drains from the execution thread. State
@@ -140,12 +145,21 @@ class CancelGoal:
 
 @dataclass(frozen=True)
 class CancelLast:
-    """Remove the newest queued goal (voice "forget the queued one")."""
+    """Remove the newest queued goal (:meth:`DeferredQueue.cancel_last`)."""
 
     source: str = "voice"
 
 
-QueueEvent = GoalSaid | SequenceStarted | SequenceFinished | TakeNext | CancelGoal | CancelLast
+@dataclass(frozen=True)
+class CancelAll:
+    """Remove every queued goal (voice cancel-everything)."""
+
+    source: str = "voice"
+
+
+QueueEvent = (
+    GoalSaid | SequenceStarted | SequenceFinished | TakeNext | CancelGoal | CancelLast | CancelAll
+)
 
 
 # --------------------------------------------------------------------------
@@ -192,6 +206,14 @@ class Cancelled:
 
 
 @dataclass(frozen=True)
+class CancelledAll:
+    """Every queued goal was removed by a cancel-everything voice command."""
+
+    items: tuple[QueueGoal, ...]
+    source: str = "voice"
+
+
+@dataclass(frozen=True)
 class NothingToCancel:
     """The cancel target did not exist; the queue is unchanged."""
 
@@ -218,6 +240,7 @@ QueueOutcome = (
     | Dropped
     | Dequeued
     | Cancelled
+    | CancelledAll
     | NothingToCancel
     | NothingQueued
     | NoChange
@@ -246,7 +269,7 @@ def outcome_changes_snapshot(outcome: QueueOutcome) -> bool:
     it is classified, instead of silently producing a stale HUD.
     """
     match outcome:
-        case Queued() | Dequeued() | Cancelled():
+        case Queued() | Dequeued() | Cancelled() | CancelledAll():
             return True
         case InvokeNow() | Dropped() | NothingToCancel() | NothingQueued() | NoChange():
             return False
@@ -288,6 +311,8 @@ def reduce(state: QueueState, event: QueueEvent, now: float) -> QueueTransition:
                     return _cancel(state, goal_id, source)
                 case CancelLast(source=source):
                     return _cancel_last(state, source)
+                case CancelAll(source=source):
+                    return _cancel_all(state, source)
                 case _ as unreachable:
                     assert_never(unreachable)
 
@@ -305,6 +330,8 @@ def reduce(state: QueueState, event: QueueEvent, now: float) -> QueueTransition:
                     return _cancel(state, goal_id, source)
                 case CancelLast(source=source):
                     return _cancel_last(state, source)
+                case CancelAll(source=source):
+                    return _cancel_all(state, source)
                 case _ as unreachable:
                     assert_never(unreachable)
 
@@ -385,14 +412,31 @@ def _cancel_last(state: Idle | Executing, source: str) -> QueueTransition:
     )
 
 
+def _cancel_all(state: Idle | Executing, source: str) -> QueueTransition:
+    if not state.goals:
+        return QueueTransition(
+            state, NothingToCancel(f"nothing queued to cancel ({source})")
+        )
+    return QueueTransition(
+        replace(state, goals=()),
+        CancelledAll(state.goals, source=source),
+        changed=True,
+    )
+
+
 # --------------------------------------------------------------------------
 # Voice + sidecar command parsing (trust boundaries; degrade, never raise)
 # --------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
-class CancelLastQueued:
-    """A recognised voice command to drop the newest deferred goal."""
+class CancelEverythingQueued:
+    """A recognised voice command to drop *every* deferred goal.
+
+    Only an explicit everything-form ("cancel all queued") reaches here; a
+    one-goal or specific-goal phrasing is deliberately not a queue command,
+    because acting on more than was asked is worse than skipping the grammar.
+    """
 
     transcript: str
 
@@ -405,15 +449,17 @@ class NotAQueueCommand:
     reason: str
 
 
-VoiceCommand = CancelLastQueued | NotAQueueCommand
+VoiceCommand = CancelEverythingQueued | NotAQueueCommand
 
 
 def parse_voice_command(transcript: object) -> VoiceCommand:
-    """Recognise the narrow cancel grammar; never raise on bad input.
+    """Recognise the narrow cancel-everything grammar; never raise on bad input.
 
-    Deliberately exact-ish: a sentence that merely contains "cancel" must
-    still reach the interrupt classifier (e.g. "cancel the queued one and open
-    Gmail" is a real instruction, not just a cancel).
+    Deliberately exact-ish: an utterance is a queue command only when it is
+    "cancel/forget" + an everything quantifier ("all"/"everything") + a queue
+    reference ("queued"/"queue"), with no trailing instruction — a sentence
+    that merely contains "cancel" ("cancel the queued one and open Gmail") or
+    names a single goal reaches the interrupt classifier instead.
     """
     if not isinstance(transcript, str):
         return NotAQueueCommand(
@@ -424,11 +470,12 @@ def parse_voice_command(transcript: object) -> VoiceCommand:
     normalized = " ".join(text.lower().rstrip(".!?").split())
     tokens = normalized.split()
     if (
-        2 <= len(tokens) <= 5
-        and tokens[0] in {"cancel", "forget"}
-        and "queued" in tokens[1:]
+        len(tokens) <= 6
+        and (tokens and tokens[0] in {"cancel", "forget"})
+        and {"all", "everything"} & set(tokens[1:])
+        and {"queued", "queue"} & set(tokens[1:])
     ):
-        return CancelLastQueued(text)
+        return CancelEverythingQueued(text)
     return NotAQueueCommand(text, "not a queue-cancel command")
 
 
@@ -539,15 +586,19 @@ class DeferredQueue:
         return self._apply(GoalSaid(goal=goal, goal_id=self._new_id()))
 
     def enqueue(self, goal: str) -> bool:
-        """The ticket-10 barge-in seam: True when the goal was accepted now.
+        """The ticket-10 barge-in seam: True only when the goal *was queued*.
 
-        During execution that is exactly "appended"; the queue is never idle
-        on this path because ``BargeInController.observe`` only classifies
-        while a sequence is running. On ``False``, :attr:`last_outcome` holds
-        the labelled :class:`Dropped` reason.
+        "Queued" means an executing sequence armed the drain that will run
+        it FIFO. On an idle queue (e.g. the drain loop already exited
+        between ``sequence_finished`` and this call) the FSM degrades to
+        :class:`InvokeNow` and this returns ``False`` — the goal is NOT
+        parked and nothing will invoke it, so claiming ``True`` would
+        fabricate a success. :attr:`last_outcome` tells the caller which
+        degradation happened (:class:`InvokeNow` or :class:`Dropped`); the
+        interactive path uses :meth:`request` to actually run the goal now.
         """
         outcome = self.request(goal)
-        return isinstance(outcome, (Queued, InvokeNow))
+        return isinstance(outcome, Queued)
 
     def sequence_started(self) -> QueueOutcome:
         """Bracket the Pipeline's ActionSequence (idempotence is a bug: B5)."""
@@ -577,17 +628,24 @@ class DeferredQueue:
         """Voice path: remove the newest queued goal."""
         return self._apply(CancelLast(source=source))
 
+    def cancel_all(self, *, source: str = "voice") -> QueueOutcome:
+        """Cancel-everything path: remove every queued goal."""
+        return self._apply(CancelAll(source=source))
+
     def voice_cancel(self, transcript: str) -> QueueVoiceOutcome:
         """Route a pre-classifier utterance to the cancel grammar.
 
         Call this before ``BargeInController.observe``: the frozen interrupt
-        label set has no cancel label, so "forget the queued one" would
-        otherwise be classified as *ignore* (or, worse, *abort*).
+        label set has no cancel label. Only an explicit cancel-everything
+        form is intercepted (:func:`parse_voice_command`); everything else —
+        including "forget the queued one" and "cancel queued 3" — reaches the
+        interrupt classifier, so the grammar never cancels more than was
+        asked for.
         """
         command = parse_voice_command(transcript)
         match command:
-            case CancelLastQueued(transcript=text):
-                return self._apply(CancelLast(source=f"voice: {text}"))
+            case CancelEverythingQueued(transcript=text):
+                return self._apply(CancelAll(source=f"voice: {text}"))
             case NotAQueueCommand(transcript=text, reason=reason):
                 return VoiceIgnored(text, reason)
             case _ as unreachable:
@@ -643,11 +701,13 @@ class DeferredQueue:
 __all__ = [
     "IDLE_INVOKE_REASON",
     "QUEUE_LIMIT",
+    "CancelAll",
+    "CancelEverythingQueued",
     "CancelGoal",
     "CancelGoalCommand",
     "CancelLast",
-    "CancelLastQueued",
     "Cancelled",
+    "CancelledAll",
     "DeferredQueue",
     "Dequeued",
     "Dropped",

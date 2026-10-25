@@ -608,9 +608,16 @@ class BargeInController:
                         "deferred queue is not wired yet (ticket 11); goal not queued",
                     )
                 try:
-                    return False, bool(self._enqueue(goal)), None
+                    accepted = bool(self._enqueue(goal))
                 except Exception as exc:  # queue failure is data, not a crash
                     return False, False, f"deferred queue rejected the goal: {exc}"
+                # An idle queue refuses by design (its InvokeNow needs a
+                # caller that can run the goal — the controller has no
+                # invoke seam), so a refused goal is honestly not queued.
+                return False, accepted, (
+                    None if accepted
+                    else "deferred queue did not accept the goal (not queued)"
+                )
             case _ as unreachable:
                 assert_never(unreachable)
 
