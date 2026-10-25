@@ -47,6 +47,7 @@ from thera.interrupts.barge_in import (
     InterruptClassifier,
     InterruptDecision,
     InterruptDecisionUnion,
+    InterruptOutcome,
     Interrupted,
     KillStep,
     NoEffect,
@@ -113,6 +114,12 @@ def _as_classifier(
     paths get exercised; BargeInController re-validates at runtime, so this
     cast only records that the fake satisfies the seam it fakes."""
     return cast(InterruptClassifier, fake)
+
+
+def _as_token(fake: object) -> AbortToken:
+    """Same seam-shape cast as `_as_classifier`: the controller re-validates
+    the request/reset/requested latch shape at runtime."""
+    return cast(AbortToken, fake)
 
 
 def _controller(
@@ -573,6 +580,106 @@ def test_a_second_barge_in_during_the_same_execution_does_not_kill_twice() -> No
     assert isinstance(second.decision, Ignore)
     assert kill.calls == 1
     assert classifier.calls == ["stop"]  # terminal state: no second classification
+
+
+def test_a_stale_kill_effect_cannot_rearm_the_next_executions_token() -> None:
+    """A kill effect applied after the FSM's lock hold must not leak forward.
+
+    The epoch check once guarded only the *state transition*: between the
+    transition and a lock-released effect, an ``execution_completed()`` +
+    ``execution_started()`` pair could interpose — the fresh execution's token
+    would be reset and then the stale effect would re-arm it, killing the live
+    next execution. The controller now applies the effect in the same lock
+    hold, so this pin has a closed window and a surviving next execution.
+    """
+
+    class GatedRaceToken:
+        """``AbortToken``-shaped double whose latch waits for the race.
+
+        It enters ``request()``, publishes that, and latches only once the
+        test's executor-side work is finished. A real latch cannot block; the
+        gate exists so the executor side can be placed *before* the stale
+        latch deterministically, without any sleeps.
+        """
+
+        def __init__(self) -> None:
+            self.requested = False
+            self.entered_request = threading.Event()
+            self.executor_side_done = threading.Event()
+
+        def reset(self) -> None:
+            self.requested = False
+
+        def request(self) -> bool:
+            self.entered_request.set()
+            assert self.executor_side_done.wait(5.0), "race never completed"
+            self.requested = True
+            return True
+
+    def _controller_window_open(bci: BargeInController) -> bool:
+        # Test-only probe of the exact question this fix answers: can the
+        # executor side interpose between observing the FSM transition and
+        # the kill effect landing? Reads the controller's private lock
+        # because that lock *is* the window.
+        lock = bci._lock  # noqa: SLF001 - the race window probe
+        open_now = lock.acquire(blocking=False)
+        if open_now:
+            lock.release()
+        return open_now
+
+    token = GatedRaceToken()
+    controller = BargeInController(
+        _as_classifier(FakeClassifier(InterruptLabel.ABORT)),
+        abort_token=_as_token(token),
+    )
+    controller.execution_started()
+
+    outcome_box: list[InterruptOutcome] = []
+
+    def observe_side() -> None:
+        outcome_box.append(controller.observe("stop"))
+
+    observer = threading.Thread(target=observe_side)
+    observer.start()
+    assert token.entered_request.wait(5.0)
+
+    race_results: list[InterruptOutcome] = []
+    started_next = threading.Event()
+
+    if _controller_window_open(controller):
+        # Buggy serialization: the window between the FSM transition and the
+        # kill effect is open, so the executor side completes the old
+        # execution and starts the next one *before* the stale latch. The
+        # stale latch then arms the *next* execution's fresh token and the
+        # assertion below goes red.
+        def executor_side() -> None:
+            controller.execution_completed()
+            started_next.set()
+
+        race = threading.Thread(target=executor_side)
+        race.start()
+        race.join(5.0)
+        token.executor_side_done.set()
+        observer.join(5.0)
+        assert not observer.is_alive()
+        assert started_next.is_set()
+        assert token.requested is False, (
+            "the stale kill effect re-armed the next execution's AbortToken"
+        )
+        return
+    token.executor_side_done.set()
+    observer.join(5.0)
+
+    outcome = outcome_box[0]
+    assert isinstance(outcome.decision, Abort)
+    assert outcome.decision.transcript == "stop"
+    # Serialized controller: the effect belongs to the (still-live) first
+    # execution, so completion must report *its* decision, and the fresh
+    # execution the test starts afterwards survives with a clean latch.
+    interrupted = controller.execution_completed()
+    assert isinstance(interrupted, Abort)
+    controller.execution_started()
+    assert token.requested is False
 
 
 def test_a_result_that_arrives_after_the_execution_changed_is_dropped() -> None:
@@ -1071,6 +1178,105 @@ def test_pipeline_without_barge_in_never_touches_the_latch() -> None:
 
     assert result.succeeded is True
     assert result.interrupt is None
+
+
+class FailingController:
+    """A controller double: the first dispatched step fails, later ones succeed."""
+
+    def __init__(self) -> None:
+        self.seen: list[Step] = []
+
+    def execute(self, step: Step) -> StepResult:
+        self.seen.append(step)
+        if len(self.seen) == 1:
+            return StepResult(step=step, exit_code=3, stderr="boom")
+        return StepResult(step=step, exit_code=0)
+
+
+def test_a_steer_accepted_after_the_executors_final_check_still_replans() -> None:
+    """A steer accepted in the completion race must still replan.
+
+    Before the fix the success/failure branch keyed only on
+    ``report.aborted`` (False here, because the latch was requested after
+    the executor's final check), so the user's utterance was silently
+    dropped. The controller's terminal state at ``execution_completed()``
+    is authoritative for the turn.
+    """
+
+    old_step = Step("bash", {"command": "exit 3"})
+    new_step = Step("xdg-open", {"target": "https://firefox.com"})
+    planner = MappingPlanner(
+        {
+            "open youtube": ActionSequence(steps=[old_step]),
+            "open firefox instead": ActionSequence(steps=[new_step]),
+        }
+    )
+    barge_in, _, kill, token = _controller(InterruptLabel.STEER)
+    controller = FailingController()
+    def trigger(_index: int, _step: Step, _result: StepResult) -> None:
+        barge_in.observe("open firefox instead")
+
+    executor = Executor(
+        controller,
+        abort_token=barge_in.abort_token,
+        on_escalation=trigger,
+    )
+    events: list[HudEvent] = []
+
+    result = Pipeline(
+        stt=FakeSTT(),
+        planner=planner,
+        executor=executor,
+        emit=events.append,
+        barge_in=barge_in,
+    ).handle_utterance(b"pcm")
+
+    assert planner.calls == ["open youtube", "open firefox instead"]
+    assert [r.step for r in result.results] == [old_step, new_step]
+    assert result.succeeded is True
+    assert isinstance(result.interrupt, Steer)
+    assert kill.calls == 1  # the steer latched the shared abort token mid-turn
+    states = [event.state for event in events]
+    assert HudState.STOPPED in states
+    assert states[-1] is HudState.DONE
+
+
+def test_an_abort_accepted_after_the_executors_final_check_is_never_success() -> None:
+    """An abort accepted in the completion race must not report success.
+
+    Even when the sequence already failed a step, the abort is the turn's
+    verdict: the HUD shows the user's stop, not the tool failure.
+    """
+
+    failing = Step("bash", {"command": "exit 3"})
+    planner = MappingPlanner({"open youtube": ActionSequence(steps=[failing])})
+    barge_in, _, kill, token = _controller(InterruptLabel.ABORT)
+    controller = FailingController()
+    def trigger(_index: int, _step: Step, _result: StepResult) -> None:
+        barge_in.observe("stop")
+
+    executor = Executor(
+        controller,
+        abort_token=barge_in.abort_token,
+        on_escalation=trigger,
+    )
+    events: list[HudEvent] = []
+
+    result = Pipeline(
+        stt=FakeSTT(),
+        planner=planner,
+        executor=executor,
+        emit=events.append,
+        barge_in=barge_in,
+    ).handle_utterance(b"pcm")
+
+    assert isinstance(result.interrupt, Abort)
+    assert result.succeeded is False
+    assert result.error == "aborted by user"
+    assert kill.calls == 1
+    assert token.requested is True
+    assert events[-1].state is HudState.STOPPED
+    assert events[-1].detail == "aborted by user"
 
 
 def test_pipeline_aborted_results_are_never_reported_as_success() -> None:

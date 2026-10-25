@@ -336,6 +336,9 @@ class Pipeline:
         if not text.strip():
             detail = "no committed transcript — nothing to plan"
             self._emit(HudEvent(state=HudState.STOPPED, detail=detail))
+            # ticket 15: the typed path closes with its own verdict record
+            # exactly like the audio path (`handle_utterance`) does.
+            self._record_verdict(False, detail)
             return self._drain(
                 PipelineResult(
                     transcript=text,
@@ -502,6 +505,27 @@ class Pipeline:
         report, first_action_ms, interrupted = self._execute_sequence(
             sequence, request_start
         )
+
+        # A terminal barge-in decision accepted between the executor's final
+        # post-step latch check and `execution_completed()` latches the abort
+        # token *after* the report was built, so `report.aborted` is False —
+        # but the user did stop this turn. The controller's terminal state
+        # (what `execution_completed()` returned) is authoritative, so a
+        # steer replans and an abort reports STOPPED instead of success.
+        if not report.aborted and interrupted is not None:
+            detail = _abort_detail(interrupted)
+            self._emit(HudEvent(state=HudState.STOPPED, detail=detail))
+            self._record_verdict(False, detail)
+            return _TurnOutcome(
+                sequence=sequence,
+                results=report.results,
+                succeeded=False,
+                error=detail,
+                planning_ms=planning_ms,
+                first_action_ms=first_action_ms,
+                interrupt=interrupted,
+                aborted=True,
+            )
 
         if report.aborted:
             detail = _abort_detail(interrupted)
