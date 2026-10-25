@@ -28,7 +28,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          # Glob patterns in `node --test` require Node 21+; the test script passes one.
+          node-version: "22"
       - run: npm test
 
   rust:
