@@ -1,11 +1,19 @@
 # Agent resume sheet (2026-10-25 refresh)
 
-Supersedes the 2026-10-19 board. Current flow: all milestone-1 tickets 10–17
-are merged into **`integration/milestone-1`** (one PR per ticket, squash
-merges; last merge `40346a8` = ticket 17 + docs `c82e73e`), and the final
-two-axis review findings are being landed on **`fix/final-review`**
-(worktree `final-review-fixes`; H-A/H-B/L-8 committed, M/L chapters
-committed forward from `562c095`).
+Supersedes the 2026-10-19 board. **Milestone 1 (tickets 10–17) is complete:**
+`integration/milestone-1` (all squash-merges + final-review fixes) went through
+PR #13 and squash-merged to `main` as `8ec0768` on 2026-10-25, verified:
+**919 backend pytest · 55 node · mypy green (74 files) · `contracts.py` 0-line
+diff · CI green across `backend` (pytest+mypy), `desktop` (node test glob on
+Node 22), and `rust` (cargo check --all-targets + cargo test, the first real
+Rust CI this repo has had)**. Delta-review GO with three non-blocking notes:
+controller-lock re-entry is a documented-but-unenforced invariant (carry into
+the composition-root ticket); the review's cosmetic residues were folded.
+
+Next: tickets 18 (real composition root / booted app) and 19 (voice capture
+front-end + first-run runbook) for the "runnable application" goal, then
+milestone 2 (mypy tests ratchet, remaining B2 schema boundaries, real
+streaming STT partials, measured classifier latency once keys exist).
 
 ## Board (verified at the 2026-10-25 tip)
 
