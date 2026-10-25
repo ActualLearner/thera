@@ -72,12 +72,36 @@ class _Entry:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "_Entry":
+        """Strict about types (L-4): the rung flags are bools, not truthy.
+
+        A wrong-typed field raises ``ValueError`` so ``_load`` drops the whole
+        record — the cache miss then re-probes — instead of coercion, where
+        ``bool("false") is True`` would arm rungs the app never had. A missing
+        field still loads with the documented default.
+        """
+
+        def _field_bool(key: str) -> bool:
+            value = data.get(key, False)
+            if type(value) is not bool:
+                raise ValueError(
+                    f"capability field {key!r} must be a bool, "
+                    f"got {type(value).__name__}"
+                )
+            return value
+
+        has_cli = data.get("has_cli")
+        if has_cli is not None and type(has_cli) is not bool:
+            raise ValueError(
+                f"capability field 'has_cli' must be a bool or None, "
+                f"got {type(has_cli).__name__}"
+            )
+
         profile = CapabilityProfile(
             app=data["app"],
-            has_cli=data.get("has_cli"),
-            has_dom=bool(data.get("has_dom", False)),
-            has_a11y=bool(data.get("has_a11y", False)),
-            is_canvas=bool(data.get("is_canvas", False)),
+            has_cli=has_cli,
+            has_dom=_field_bool("has_dom"),
+            has_a11y=_field_bool("has_a11y"),
+            is_canvas=_field_bool("is_canvas"),
             keyed_by=data.get("keyed_by", "version"),
         )
         return cls(

@@ -407,9 +407,16 @@ class LinuxController:
 
         if action == "key":
             key = step.args.get("key")
-            if not isinstance(key, str) or not key.strip() or _is_option_like(key):
+            if (
+                not isinstance(key, str)
+                or not key.strip()
+                or _is_option_like(key)
+                or any(segment == "" for segment in key.split("+"))
+            ):
                 return _bad_args(
-                    step, "xdotool key requires a non-empty 'key' not starting with '-'"
+                    step,
+                    "xdotool key requires a non-empty 'key' without empty '+' "
+                    "segments and not starting with '-'",
                 )
             argv = [self._xdotool_binary, "key", key]
             command: X11CommandRequest = KeyPress(keys=key)

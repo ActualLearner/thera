@@ -571,6 +571,17 @@ def test_the_tool_outcome_union_is_exhaustive():
     ]
 
 
+def test_screenshot_star_import_exposes_every_declared_name():
+    """L-1: `__all__` used to list `notice_for`, which the module does not
+    define — any `from thera.vision.screenshot import *` died with an
+    AttributeError at import time. The declared surface must be real."""
+
+    namespace: dict[str, Any] = {}
+    exec("from thera.vision.screenshot import *", namespace)  # noqa: S102 - the star-import is exactly what is under test
+    assert "notice_for" not in namespace
+    assert "ScreenshotTool" in namespace
+
+
 # --------------------------------------------------------------------------
 # Chat record for the HUD indicator/popup
 # --------------------------------------------------------------------------

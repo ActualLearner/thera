@@ -294,6 +294,23 @@ def test_assertion_from_adapter_is_a_logic_bug_and_propagates():
     assert isinstance(pool.state, Ready)
 
 
+def test_assertion_from_the_opener_is_a_logic_bug_and_propagates():
+    """An AssertionError from the opener is exactly as much a logic bug as one
+    from an adapter command: it used to be swallowed by `_acquire`'s
+    transport-failure catch and retired the native path silently (L-6)."""
+
+    opener = Opener(AssertionError("opener internal error"))
+    pool = X11ConnectionPool(opener)
+
+    with pytest.raises(AssertionError):
+        pool.perform(ClickButton(button=1))
+
+    # Nothing failed at the transport level, so the FSM must not report Dead —
+    # the bug is loud and the pool is simply mid-connect.
+    assert isinstance(pool.state, Connecting)
+    assert opener.calls == 1
+
+
 def test_close_closes_the_live_connection_and_returns_to_disconnected():
     connection = FakeConnection()
     pool = X11ConnectionPool(Opener(connection))
