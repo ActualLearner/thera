@@ -725,6 +725,96 @@ def test_a_result_that_arrives_after_the_execution_changed_is_dropped() -> None:
     assert token.requested is False
 
 
+# --------------------------------------------------------------------------
+# Ticket 18: the effect-application lock hold reaches the injected kill/enqueue
+# seams, and a callback that re-enters the controller crashes (B5) instead of
+# deadlocking on the non-reentrant lock or silently degrading to a False.
+# --------------------------------------------------------------------------
+
+
+def test_a_kill_callback_that_reenters_the_controller_crashes_not_degrades() -> None:
+    box: dict[str, BargeInController] = {}
+
+    def reentering_kill() -> bool:
+        box["controller"].observe("stop again")
+        return True
+
+    token = AbortToken(kill=reentering_kill)
+    controller = BargeInController(
+        _as_classifier(FakeClassifier(InterruptLabel.ABORT)), abort_token=token
+    )
+    box["controller"] = controller
+    controller.execution_started()
+
+    with pytest.raises(AssertionError):
+        controller.observe("stop")
+
+    # The latch itself is already set: the invariant violation happens inside
+    # the effect that set it. The crash is the point (B5), not recovery.
+    assert token.requested is True
+
+
+def test_an_enqueue_callback_that_reenters_the_controller_crashes_not_degrades() -> None:
+    box: dict[str, BargeInController] = {}
+
+    def reentering_enqueue(goal: str) -> bool:
+        box["controller"].observe(goal)
+        return True
+
+    controller = BargeInController(
+        _as_classifier(FakeClassifier(InterruptLabel.ENQUEUE)),
+        abort_token=AbortToken(),
+        enqueue=reentering_enqueue,
+    )
+    box["controller"] = controller
+    controller.execution_started()
+
+    with pytest.raises(AssertionError):
+        controller.observe("when you're done, open gmail")
+
+
+def test_an_effect_callback_that_completes_the_execution_also_crashes() -> None:
+    box: dict[str, BargeInController] = {}
+
+    def reentering_kill() -> bool:
+        box["controller"].execution_completed()
+        return True
+
+    controller = BargeInController(
+        _as_classifier(FakeClassifier(InterruptLabel.ABORT)),
+        abort_token=AbortToken(kill=reentering_kill),
+    )
+    box["controller"] = controller
+    controller.execution_started()
+
+    with pytest.raises(AssertionError):
+        controller.observe("stop")
+
+
+def test_classifier_reentry_during_classification_is_not_a_guard_violation() -> None:
+    """Re-entry from `_classify` (outside the effect window) is legal and keeps
+    the stale-drop semantics — the guard trips only effect-callback re-entry."""
+
+    holder: dict[str, BargeInController] = {}
+
+    class CompletingClassifier:
+        def classify_interrupt(self, transcript: str) -> InterruptLabel:
+            holder["controller"].execution_completed()
+            return InterruptLabel.ABORT
+
+    kill = KillRecorder()
+    token = AbortToken(kill=kill)
+    controller = BargeInController(CompletingClassifier(), abort_token=token)
+    holder["controller"] = controller
+    controller.execution_started()
+
+    outcome = controller.observe("stop")
+
+    assert isinstance(outcome.decision, Ignore)
+    assert kill.calls == 0
+    assert token.requested is False
+
+
 def test_controller_requires_a_classifier_with_classify_interrupt() -> None:
     with pytest.raises(ValueError):
         BargeInController(object(), abort_token=AbortToken())  # type: ignore[arg-type]
