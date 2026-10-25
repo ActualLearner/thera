@@ -41,8 +41,10 @@ warn_redundant_casts = true
 warn_unused_ignores = true
 
 [[tool.mypy.overrides]]
-# Test doubles predate the gate; their untyped defs are not checked yet.
-# Ratcheting tests.* to check_untyped_defs is a follow-up PR (ADR-0008 §3).
+# Deliberate landing carve-out, not open-ended (ADR-0008 §3): test doubles
+# predate the gate; their untyped defs are not checked yet. Milestone-2
+# follow-up flips tests.* to check_untyped_defs = true; until then no PR may
+# lower the strictness of any module it touches.
 module = ["tests.*"]
 check_untyped_defs = false
 

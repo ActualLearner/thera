@@ -11,7 +11,8 @@ wildcard arm, so a new variant fails to *compile* — the language guarantee B3
 asks tests to provide. That location is recorded in ADR-0008 §4.
 """
 
-from typing import assert_never
+from types import UnionType
+from typing import assert_never, get_args, get_origin, get_type_hints
 
 from thera.audio.endpointing import EndpointDecision, EndpointReason
 from thera.interrupts.barge_in import (
@@ -53,20 +54,40 @@ def test_classifier_evidence_space_is_exhaustive() -> None:
 
     ``EndpointDecision.classifier_evidence`` is True (positive completeness —
     the only accelerating value), False (negative *or* degraded: the frozen
-    contract conflates them), or None (not consulted / unavailable). If the
-    contract ever widens past ``bool | None``, the canary arm fires instead of
-    the change silently re-shaping endpoint semantics.
+    contract conflates them), or None (not consulted / unavailable). The
+    three-valued shape is derived from the *live* annotation, not restated:
+    if the contract ever widens past ``bool | None``, this canary fires
+    instead of the change silently re-shaping endpoint semantics.
     """
 
-    for evidence in (True, False, None):
-        if evidence is True:
-            role = "accelerator"
-        elif evidence is False:
-            role = "no acceleration"
-        elif evidence is None:
-            role = "not consulted"
-        else:  # pragma: no cover - unreachable while the contract is bool | None
-            assert_never(evidence)
+    evidence_type = get_type_hints(EndpointDecision)["classifier_evidence"]
+    assert get_origin(evidence_type) is UnionType, (
+        f"classifier_evidence narrowed below a union: {evidence_type!r}"
+    )
+    variants = set(get_args(evidence_type))
+    assert variants == {bool, type(None)}, (
+        f"classifier_evidence widened past bool | None: {evidence_type!r}; "
+        "endpoint acceleration and CompletenessVerdict semantics must be "
+        "re-shaped deliberately, not drifted into"
+    )
+
+    values: list[bool | None] = []
+    if type(None) in variants:
+        values.append(None)
+    if bool in variants:
+        values.extend([True, False])
+
+    role: str
+    for evidence in values:
+        match evidence:
+            case True:
+                role = "accelerator"
+            case False:
+                role = "no acceleration"
+            case None:
+                role = "not consulted"
+            case _ as unreachable:  # pragma: no cover - pinned union above
+                assert_never(unreachable)
         assert role
 
 
