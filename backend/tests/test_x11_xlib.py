@@ -369,8 +369,6 @@ def test_key_with_an_empty_plus_segment_is_declared_unsupported():
 
     assert display.inputs == [], "no input may be produced from a corrupt key spec"
 
-    assert display.inputs == []
-
 
 def test_layout_dependent_punctuation_falls_back_instead_of_guessing():
     connection, display = _connection()

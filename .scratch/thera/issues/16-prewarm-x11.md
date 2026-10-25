@@ -22,7 +22,8 @@
   blocks on Chrome. `CdpWarmup` opens one CDP session and issues
   `Accessibility.getFullAXTree`. Duplicate/app-in-flight sightings are skipped;
   a failed warm is recorded as `WarmFailed` (A3) and may be retried on a later
-  sighting. Outcomes are a B3 union (`WarmReady` | `WarmFailed` | `WarmSkipped`).
+  sighting. Outcomes are a B3 union (`WarmReady` | `WarmFailed` — the
+  not-scheduled duplicates simply leave the last outcome untouched).
 - `backend/thera/execution/x11.py` — typed command union (`KeyPress`,
   `TypeText`, `MovePointer`, `ClickButton`, `ClickAt`, window
   activate/close/minimize/maximize/move/resize), `X11ConnectionPool`, and the
