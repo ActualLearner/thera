@@ -1,6 +1,6 @@
 # 18: Composition root — the real app boots and talks
 
-**Status:** implemented on `feat/ticket-18-composition-root` (base `integration/runnable-app`; not merged/pushed)
+**Status:** merged — PR #15 squash-merged to `main` as `c84fdb3` (2026-10-26); review GO, zero HIGHs
 **Blocked by:** 00–17 (milestone-1 landed via PR #13); none outstanding
 **Source:** user goal 2026-10-25: "at the end of finishing all issues, I can run and try out the application" — this is the ticket that makes that true (typing first).
 
