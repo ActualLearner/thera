@@ -288,6 +288,11 @@ class LinuxController:
             return False
         try:
             return bool(kill())
+        except AssertionError:
+            # B5: an AssertionError from a kill callback is a broken internal
+            # invariant (e.g. the barge-in re-entry guard), not bad data — it
+            # must crash, never degrade to False.
+            raise
         except Exception as exc:  # OS failure: report, never raise
             logger.warning("linux: failed to kill the in-flight step: %s", exc)
             return False

@@ -1,12 +1,28 @@
 #!/bin/sh
-# Dev placeholder for the real Agent Backend sidecar binary.
-# `tauri build` bundling replaces this with the packed backend (PyInstaller;
-# see docs/ARCHITECTURE.md). Until then, run the fake backend from the repo if
-# it is present, so ticket 02 can be verified e2e against a fake backend,
-# exactly as the ticket requires.
-REPO_FAKE="$(dirname "$(dirname "$(dirname "$0")")")/backend/scripts/fake_backend.py"
-if [ -f "$REPO_FAKE" ] && command -v python3 >/dev/null 2>&1; then
-    exec python3 "$REPO_FAKE"
+# Dev stand-in for the Agent Backend sidecar binary (ticket 18 wiring).
+#
+# The ticket-18 composition root is the real backend: scripts/thera_backend.py
+# boots the full composition from settings and runs the same sidecar protocol
+# (stdout JSON frames / stdin `cancel_goal` commands) the shell already speaks.
+# `tauri build` bundling replaces this file with the packed backend (PyInstaller;
+# see docs/ARCHITECTURE.md). For dev, prefer the real entry when it exists;
+# keep the ticket-02 fake backend as a fallback so the e2e harness keeps
+# working on older checkouts without the composition root.
+ROOT="$(dirname "$(dirname "$(dirname "$0")")")"
+REAL="$ROOT/backend/scripts/thera_backend.py"
+FAKE="$ROOT/backend/scripts/fake_backend.py"
+PY="$ROOT/backend/.venv/bin/python"
+PY_BIN="$PY"
+[ -x "$PY" ] || PY_BIN=python3
+
+if [ -f "$REAL" ] && { [ -x "$PY" ] || command -v python3 >/dev/null 2>&1; }; then
+    export PYTHONPATH="$ROOT/backend${PYTHONPATH:+:$PYTHONPATH}"
+    exec "$PY_BIN" "$REAL" "$@"
 fi
-echo "thera-backend placeholder: not yet implemented; no repo fake backend found" >&2
+
+if [ -f "$FAKE" ] && { [ -x "$PY" ] || command -v python3 >/dev/null 2>&1; }; then
+    export PYTHONPATH="$ROOT/backend${PYTHONPATH:+:$PYTHONPATH}"
+    exec "$PY_BIN" "$FAKE"
+fi
+echo "thera-backend placeholder: no real or fake backend found" >&2
 sleep 5

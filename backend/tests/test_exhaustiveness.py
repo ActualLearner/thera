@@ -12,16 +12,39 @@ asks tests to provide. That location is recorded in ADR-0008 §4.
 """
 
 from types import UnionType
-from typing import assert_never, get_args, get_origin, get_type_hints
+from typing import assert_never, cast, get_args, get_origin, get_type_hints
 
+from thera.audio.capture import (
+    CaptureCause,
+    MicCaptureStarted,
+    MicCaptureDegraded,
+    SilenceTurn,
+    SpeechTurnDispatched,
+    start_mic_capture,
+)
 from thera.audio.endpointing import EndpointDecision, EndpointReason
+from thera.composition import (
+    CompositionApp,
+    TypedGoalDropped,
+    TypedGoalQueued,
+    TypedGoalOutcome,
+    TypedGoalStarted,
+)
 from thera.interrupts.barge_in import (
     Abort,
     Enqueue,
     Ignore,
     InterruptDecision,
+    InterruptOutcome,
     Steer,
     decision_from_label,
+)
+from thera.queue.deferred import (
+    InvalidSidecarCommand,
+    InvokeGoalCommand,
+    CancelGoalCommand,
+    UtteranceCommand,
+    parse_sidecar_command,
 )
 from thera.contracts import InterruptLabel
 from thera.settings import SettingsStatus
@@ -147,3 +170,120 @@ def test_the_interrupt_decision_union_is_closed() -> None:
     variants = {cls.label for cls in InterruptDecision.__subclasses__()}
     assert InterruptDecision.__subclasses__() == [Abort, Steer, Enqueue, Ignore]
     assert variants == set(InterruptLabel)
+
+
+# ---------------------------------------------------------------------------
+# Ticket 19 unions: the stdin sidecar commands, the typed-goal outcomes, and
+# the capture start/turn values — each dispatched exhaustively at least once
+# (B3), with the live annotation as the closure witness.
+# ---------------------------------------------------------------------------
+
+
+def test_the_sidecar_command_union_is_closed() -> None:
+    """Exactly the four stdin commands; a new command line must parse into a
+    fifth variant (and be dispatched everywhere) or this fails."""
+
+    variants = set(get_type_hints(parse_sidecar_command)["return"].__args__)
+    assert variants == {
+        CancelGoalCommand,
+        InvokeGoalCommand,
+        UtteranceCommand,
+        InvalidSidecarCommand,
+    }
+
+    for command in (
+        CancelGoalCommand("g1"),
+        InvokeGoalCommand("goal"),
+        UtteranceCommand("stop"),
+        InvalidSidecarCommand("reason"),
+    ):
+        match command:
+            case CancelGoalCommand(goal_id=goal_id):
+                role = "hud cancel"
+                assert goal_id
+            case InvokeGoalCommand(goal=goal):
+                role = "typed goal"
+                assert goal
+            case UtteranceCommand(transcript=transcript):
+                role = "barge-in"
+                assert transcript
+            case InvalidSidecarCommand():
+                role = "degraded"
+            case _ as unreachable:
+                assert_never(unreachable)
+        assert role
+
+
+def test_the_typed_goal_outcome_surface_is_exhaustive() -> None:
+    """``stdin_command``'s outcome surface names exactly these four arms =
+    what a caller must handle to consume a stdin line (the queue outcome
+    union, invalid lines, the typed-goal outcomes, and barge-in outcomes)."""
+
+    from thera.interrupts.barge_in import InterruptOutcome
+    from thera.queue.deferred import (
+        InvalidSidecarCommand as _Invalid,
+        QueueOutcome,
+    )
+
+    # get_type_hints flattens the two aliases, so the witness is the flattened
+    # space: every QueueOutcome variant + invalid + typed + barge-in outcomes.
+    arms = set(get_type_hints(CompositionApp.stdin_command)["return"].__args__)
+    assert arms == (
+        set(get_args(QueueOutcome))
+        | {_Invalid}
+        | set(get_args(TypedGoalOutcome))
+        | {InterruptOutcome}
+    )
+
+    for outcome in (
+        TypedGoalStarted("goal"),
+        TypedGoalQueued("goal", "reason"),
+        TypedGoalDropped("goal", "reason"),
+    ):
+        match outcome:
+            case TypedGoalStarted(goal=goal):
+                role = "worker thread now"
+                assert goal
+            case TypedGoalQueued():
+                role = "deferred FIFO"
+            case TypedGoalDropped():
+                role = "refused"
+                assert outcome.reason
+            case _ as unreachable:
+                assert_never(unreachable)
+        assert role
+
+
+def test_the_capture_start_union_is_closed_and_exhaustively_dispatched() -> None:
+    """``start_mic_capture`` returns exactly started-or-degraded; the boot
+    site must classify both (a new variant fails here first)."""
+
+    variants = set(get_type_hints(start_mic_capture)["return"].__args__)
+    assert variants == {MicCaptureStarted, MicCaptureDegraded}
+
+    from thera.audio.capture import (
+        FrameReader,
+        MicCaptureService,
+        SpeechFlags,
+    )
+    from thera.execution.pipeline import PipelineResult
+
+    service = MicCaptureService(
+        on_turn=lambda source: cast("PipelineResult", object()),
+        frames=cast("FrameReader", []),
+        flags=cast("SpeechFlags", []),
+        log=lambda _line: None,
+    )
+    for start in (
+        MicCaptureStarted(service),
+        MicCaptureDegraded(CaptureCause.NO_DEVICE, "no input device"),
+    ):
+        match start:
+            case MicCaptureStarted():
+                role = "capture loop running"
+            case MicCaptureDegraded(cause=cause):
+                role = "typed path only"
+                assert isinstance(cause, CaptureCause)
+            case _ as unreachable:
+                assert_never(unreachable)
+        assert role

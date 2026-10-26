@@ -57,6 +57,11 @@ class AbortToken:
             return False
         try:
             return bool(self._kill())
+        except AssertionError:
+            # B5: an AssertionError escaping the kill callback is a broken
+            # internal invariant (e.g. the barge-in re-entry guard), not bad
+            # data — it must crash the caller, never degrade to False.
+            raise
         except Exception as exc:
             # A kill failure is an OS/transport failure (A3): the latch stays
             # set, so the Executor still stops at the next step boundary. Never
