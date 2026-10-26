@@ -1,6 +1,6 @@
 # 19: Real voice + first-run runbook
 
-**Status:** accepted for implementation
+**Status:** merged — PR #15 squash-merged to `main` as `c84fdb3` (2026-10-26); review GO, zero HIGHs. Manual-acceptance tail (runbook run) still pending with the user.
 **Blocked by:** 18
 **Source:** user goal 2026-10-25 — same as ticket 18, plus voice; the runbook is the manual-acceptance tail.
 
