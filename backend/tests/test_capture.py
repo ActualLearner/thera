@@ -32,6 +32,7 @@ from thera.audio.capture import (
     MicCaptureService,
     MicCaptureStarted,
     SilenceTurn,
+    SoundDeviceFrameReader,
     SpeechFlags,
     SpeechTurnDispatched,
     WebRtcVadFlags,
@@ -699,3 +700,34 @@ def test_an_utterance_while_idle_is_deterministic_and_non_interrupting(tmp_path)
 
     assert isinstance(outcome.decision, Ignore)
     assert booted.tier1.calls == []
+
+
+    def test_a_failed_lazy_open_logs_its_one_line_never_a_duplicate_read_line(
+        self, monkeypatch,
+    ):
+        """Open fault (e.g. device-busy) inside the same read: exactly ONE
+        labelled stderr line — the open-failure note — not a second 'device
+        read failed' line for the same fault (runbook: one line per attempt)."""
+        import sys as _sys
+        import types as _types
+
+        class _BusyInput:
+            def __init__(self, *args, **kwargs):
+                raise OSError("device or resource busy")
+
+        fake = _types.ModuleType("sounddevice")
+        fake.RawInputStream = _BusyInput
+        monkeypatch.setitem(_sys.modules, "sounddevice", fake)
+
+        lines: list[str] = []
+        reader = SoundDeviceFrameReader(log=lines.append)
+        with pytest.raises(OSError):
+            reader.read_frame()
+
+        assert len(lines) == 1, lines
+        assert "could not open audio input" in lines[0]
+        assert "device read failed" not in lines[0]
+        # Retired: the next read fails fast with no further logging.
+        with pytest.raises(OSError):
+            reader.read_frame()
+        assert len(lines) == 1

@@ -215,7 +215,14 @@ class CancelledAll:
 
 @dataclass(frozen=True)
 class NothingToCancel:
-    """The cancel target did not exist; the queue is unchanged."""
+    """The cancel target did not exist; the queue is unchanged.
+
+    Deliberately silent on the wire and on stderr: a cancel for an id that
+    already drained (or was cancelled) is a raced click, and the correct
+    outcome is a no-op, not an alarm. The reason string is available to any
+    caller that inspects the outcome; the emit-on-change contract above is
+    why ``serve()`` does not print it.
+    """
 
     reason: str
 

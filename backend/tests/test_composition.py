@@ -454,3 +454,21 @@ def test_degraded_no_key_typed_path_reports_honest_failure(tmp_path):
     assert [record["kind"] for record in chats] == ["transcript", "verdict"]
     assert chats[-1]["succeeded"] is False
     assert "NEBIUS_API_KEY" in (chats[-1]["detail"] or "")
+
+
+def test_frame_writer_dead_transport_degrades_to_stderr_never_raises(capsys):
+    """The filed contract on the wire writer: a dead transport is external
+    trouble (A3) — the write failure is reported to stderr and never raised
+    into the pipeline or the queue."""
+    from thera.composition import FrameWriter
+
+    def dead_write(line: str) -> None:
+        raise OSError("stdout closed mid-stream")
+
+    wire = FrameWriter(dead_write)
+    wire.write_frame({"chat": {"text": "anything"}})  # must not raise
+
+    captured = capsys.readouterr().err
+    assert "stdout frame write failed: stdout closed mid-stream" in captured
+    # Missing note prefix check: the default error sink labels the backend voice.
+    assert captured.startswith("[thera-backend]")

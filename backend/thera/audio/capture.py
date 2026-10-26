@@ -275,7 +275,16 @@ class SoundDeviceFrameReader:
             # Already retired: fail fast, never re-log the same fault.
             raise self._broken
         try:
-            data, _overflowed = self._input_stream().read(self._frame_samples)
+            stream = self._input_stream()
+        except Exception as exc:
+            # The lazy open already logged its one honest line (above, once);
+            # retiring here must not add a duplicate read-failed line for the
+            # same fault (runbook promise: one labelled line per attempt).
+            self._broken = exc
+            self._close()
+            raise
+        try:
+            data, _overflowed = stream.read(self._frame_samples)
         except Exception as exc:
             self._broken = exc
             self._close()

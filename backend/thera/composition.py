@@ -19,11 +19,9 @@ line (``stdin_command``): HUD cancels, runtime typed goals (``invoke``), and
 transcript-level barge-in lines (``utterance``; ticket 19). The mic capture
 front-end is composed only behind the ``voice_capture`` settings flag (default
 off): :class:`~thera.audio.capture.MicCaptureService` started on its own
-thread, its endpointed turns serialized with typed turns by one lock.
-
-calls the audio side's
+thread; the voice entry calls the audio side's
 :class:`~thera.audio.endpointing.EndpointingController`-decided turns
-(ticket 19).
+(ticket 19), serialized with typed turns by one lock.
 
 All machine-external seams stay injectable through :class:`ProviderSeams`:
 tests boot the real composition with fake provider HTTP, a gated controller

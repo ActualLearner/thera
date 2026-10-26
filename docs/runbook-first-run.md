@@ -87,8 +87,9 @@ python backend/scripts/thera_backend.py            # stdin JSON lines, stdout JS
 python backend/scripts/thera_backend.py --goal "open the browser"
 ```
 
-Observed boot transcript (this exact machine, mic flag ON but PortAudio
-absent — the degradation path doing its job) [code-verified]:
+Observed boot transcript — flag ON (this exact machine, PortAudio absent —
+the degradation path doing its job) **[code-verified]**; the flag-OFF line is
+shown separately below (also [code-verified]):
 
 ```
 voice capture: no-device: PortAudio library not found
@@ -96,8 +97,14 @@ voice capture: no-device: PortAudio library not found
 [thera-backend] classifier: DEGRADED — no TYPESAFE_API_KEY; interrupt labels agree with the VAD floor (accelerator-only), no fabricated confidence
 [thera-backend] tier-1: no NEBIUS_API_KEY; typed goals fail honestly per turn (STOPPED + verdict record), never fabricated plans
 [thera-backend] machine-risk flags: prewarm_cdp=off native_x11=off (spawn fallback stays exact when off)
-[thera-backend] voice capture: off (settings flag voice_capture=false; enable it in ~/.thera/settings.json plus the [audio] extra)   # when the flag is off
 [thera-backend] real backend up — serving sidecar protocol (stdin: HUD cancels, typed-goal invoke, utterance barge-in)
+```
+
+Flag OFF instead prints this line (verified separately), and none of the
+`voice capture` lines above:
+
+```
+[thera-backend] voice capture: off (settings flag voice_capture=false; enable it in ~/.thera/settings.json plus the [audio] extra)
 ```
 
 When the mic arrives and the flag is on with the extra installed, the
@@ -115,7 +122,7 @@ each is labelled where the desktop matters.
 | 1 | **Type a goal.** Headless: send `{"type":"invoke","goal":"<your goal>"}` on stdin (Tauri: more room once built). With keys: the HUD `listening` state, then grounded plan + executed action. | `{"state":"listening","transcript":…}` → executes (=success) or `stopped` with the exact planning failure. | — |
 | 2 | Check the **chat log shows transcript → plan → verdict.** | A `transcript` chat record lands per goal, then `verdict` records (`succeeded:false, detail:"NEBIUS_API_KEY is not set…"` without keys) — full chain with keys [live-only]. | — |
 | 3 | **Queue a second goal mid-sequence** — invoke again while step 1's turn is in flight. | `TypedGoalQueued`: "a turn is in flight; goal joined the deferred FIFO (auto-drains after it)"; the in-flight turn's drain runs it FIFO, HUD-visible [code-verified: join+drain path; live-timing live-only]. | — |
-| 4 | **Barge-in "stop".** Headless: `{"type":"utterance","transcript":"stop"}`. | `InterruptOutcome` on the wire; the AbortToken's kill is `controller.kill_current_step` (composition root, ticket 18). Steer variant: "actually open <x> instead" — interrupt then queued/invoked goal [code-verified: classifier-degraded path; the real KeyboardInterrupt/abort UX is live-only]. | — |
+| 4 | **Barge-in "stop".** Headless: `{"type":"utterance","transcript":"stop"}`. | **With** `TYPESAFE_API_KEY`: mid-flight the turn ends as `{"state":"stopped","detail":"aborted by user"}` plus a verdict record; the `AbortToken`'s kill is `controller.kill_current_step` (composition root, ticket 18). **Without** the key (classifier degraded): the stop is absorbed as `Ignore` labelled degraded — logged at the classifier's stderr stage line, zero wire frames; the ASR-acknowledged exception, not silence-by-bug. Steer variant ("actually open `<x>` instead") same split: interrupt→replan with keys; labeled no-op without [code-verified: the degraded path; the real audio-keyboard umb UX is live-only]. | — |
 | 5 | **Speak a goal with the mic.** Requires the `audio` extra, `libportaudio2`, and `voice_capture: true`. | Boot note `voice capture: enabled; mic capture loop started…`; at speech onset the turn runs endpointing (decides turn end), then the pipeline hits the **STT stub** and emits `stopped` with the Parakeet-not-implemented detail. **Streaming Parakeet STT is NOT implemented** — the voice path never invents a transcript; step-by-step: endpointing runs live, transcript does not until the transport swap [code-verified wording; live-only hardware]. | — |
 | 6 | **Toggle vision off and hit a canvas app** (the canvas + no-a11y case). | The Vision-Gate record carries the exact message: ``The app '<app>' is a canvas app and doesn't support accessibility. Please turn on vision for actions on it.`` — and enabling vision shows the cost disclosure [code-verified wording; live-only see-it-on-screen]. | — |
 | 7 | **Corrupt `~/.thera/settings.json`** (e.g. `"voice_capture": 5`). | Boot keeps running on defaults with one labelled line: `settings: settings file <path>: setting 'voice_capture' must be a boolean, got int; using defaults` — corrupt data claims nothing. Fix = move/replace the file, then restart the backend (the sidecar reads settings once at boot). **[code-verified]** | — |
