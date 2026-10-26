@@ -74,8 +74,10 @@ npm run tauri dev                # the shell; spawns the sidecar via the dev sta
 - The sidecar is `src-tauri/binaries/thera-backend-x86_64-unknown-linux-gnu`,
   a dev stand-in shell script that runs the **real** composition root
   (`backend/scripts/thera_backend.py`); `tauri build` later swaps in the
-  packed binary. Its stderr (the honest boot notes) goes to the shell log
-  only, not the HUD.
+  packed binary. The shell actually spawns the *copied* stand-in from
+  `src-tauri/target/debug/thera-backend`, so the script locates the repo by
+  walking up from its own directory (no fixed placement assumed). Its stderr
+  (the honest boot notes) goes to the shell log only, not the HUD.
 - First run seeds `~/.thera/settings.json` with the seven conservative
   defaults (all machine-risk flags off, `voice_capture` off) [code-verified].
 - **Headless alternative** (good for the degraded branches; no shell needed):

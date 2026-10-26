@@ -8,7 +8,48 @@
 # see docs/ARCHITECTURE.md). For dev, prefer the real entry when it exists;
 # keep the ticket-02 fake backend as a fallback so the e2e harness keeps
 # working on older checkouts without the composition root.
-ROOT="$(dirname "$(dirname "$(dirname "$0")")")"
+#
+# IMPORTANT (ticket 20): `tauri dev` does NOT execute this file in place.
+# tauri-build copies it to the build profile dir (`src-tauri/target/debug/thera-backend`)
+# and tauri-plugin-shell resolves the spawn path relative to its own
+# current_exe dir, so the shell runs THAT copy. The repo root must therefore be
+# located by walking UP from the script's own directory (bounded search for the
+# marker `backend/scripts/thera_backend.py`) instead of assuming a fixed
+# dirname depth.
+ROOT="$(cd "$(dirname "$0")" 2>/dev/null && pwd || true)"
+_SELF_DIR="$ROOT"
+_found=""
+_i=0
+if [ -n "$ROOT" ]; then
+    while [ "$_i" -lt 8 ]; do
+        if [ -f "$ROOT/backend/scripts/thera_backend.py" ] || [ -f "$ROOT/backend/scripts/fake_backend.py" ]; then
+            _found=1
+            break
+        fi
+        _parent="$(dirname "$ROOT")"
+        [ "$_parent" = "$ROOT" ] && break
+        ROOT="$_parent"
+        _i=$((_i + 1))
+    done
+fi
+
+# Debug hook for hermetic regression tests (ticket 20): print the resolved
+# repo root (or NOT_FOUND) and exit immediately, before any exec decision.
+if [ "$THERA_BACKEND_PRINT_ROOT" = "1" ]; then
+    if [ -n "$_found" ]; then
+        printf '%s\n' "$ROOT"
+    else
+        echo NOT_FOUND
+    fi
+    exit 0
+fi
+
+if [ -z "$_found" ]; then
+    echo "thera-backend placeholder: no real or fake backend found (repo root not found from $_SELF_DIR)" >&2
+    sleep 5
+    exit 0
+fi
+
 REAL="$ROOT/backend/scripts/thera_backend.py"
 FAKE="$ROOT/backend/scripts/fake_backend.py"
 PY="$ROOT/backend/.venv/bin/python"
@@ -24,5 +65,11 @@ if [ -f "$FAKE" ] && { [ -x "$PY" ] || command -v python3 >/dev/null 2>&1; }; th
     export PYTHONPATH="$ROOT/backend${PYTHONPATH:+:$PYTHONPATH}"
     exec "$PY_BIN" "$FAKE"
 fi
-echo "thera-backend placeholder: no real or fake backend found" >&2
+
+if [ -n "$_found" ]; then
+    echo "thera-backend placeholder: backend scripts found at $ROOT but no usable python interpreter (venv python and python3)" >&2
+else
+    echo "thera-backend placeholder: no real or fake backend found (repo root not found from $_SELF_DIR)" >&2
+fi
 sleep 5
+exit 0
