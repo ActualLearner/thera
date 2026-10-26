@@ -87,7 +87,7 @@ def test_settings_values_rejects_untyped_construction(kwargs, needle):
         SettingsValues(**kwargs)
 
 
-def test_round_trip_persists_all_four_typed_fields(tmp_path):
+def test_round_trip_persists_all_six_typed_fields(tmp_path):
     path = tmp_path / "settings.json"
     store = _store(tmp_path, path)
 
@@ -95,6 +95,8 @@ def test_round_trip_persists_all_four_typed_fields(tmp_path):
     assert store.set("input_modes", InputMode.WAKE_WORD).saved
     assert store.set("vision_needed_popup_toggle", False).saved
     assert store.set("voice_verbosity", VoiceVerbosity.FULL_VOICE).saved
+    assert store.set("prewarm_cdp", True).saved
+    assert store.set("native_x11", True).saved
 
     reloaded = _store(tmp_path, path)
     assert reloaded.status is SettingsStatus.OK
@@ -107,9 +109,37 @@ def test_round_trip_persists_all_four_typed_fields(tmp_path):
         "input_modes",
         "vision_needed_popup_toggle",
         "voice_verbosity",
+        "prewarm_cdp",
+        "native_x11",
     }
     assert data["input_modes"] == "wake-word"
     assert data["voice_verbosity"] == "full-voice"
+
+
+def test_machine_risk_flags_default_off(tmp_path):
+    """Prewarm + native X11 are machine-risk opt-ins (ticket 18): a wrong
+    machine must never lose the spawn-fallback correctness, so the defaults
+    are off and reloaded files without the keys stay off."""
+    fresh = _store(tmp_path)
+    assert fresh.values.prewarm_cdp is False
+    assert fresh.values.native_x11 is False
+
+    _write_json(
+        tmp_path / "settings.json",
+        {"vision_toggle": True},  # an older file that predates the flags
+    )
+    reloaded = _store(tmp_path)
+    assert reloaded.status is SettingsStatus.OK
+    assert reloaded.values.prewarm_cdp is False
+    assert reloaded.values.native_x11 is False
+
+
+def test_machine_risk_flags_reject_non_boolean_values(tmp_path):
+    store = _store(tmp_path)
+    assert store.set("prewarm_cdp", "on").saved is False
+    assert store.values.prewarm_cdp is False
+    assert store.set("native_x11", 1).saved is False
+    assert store.values.native_x11 is False
 
 
 def test_partial_file_defaults_only_the_absent_fields(tmp_path):

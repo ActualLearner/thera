@@ -32,6 +32,12 @@ that has since ended or been replaced is dropped instead of aborting the wrong
 sequence. The effect is applied in the *same* lock hold that accepted the
 decision: a decision is never dropped after its effect already landed, and a
 stale effect can never re-arm a fresh execution's ``AbortToken``.
+
+Re-entry (ticket 18, enforced): the effect callbacks (`AbortToken` kill,
+`DeferredQueue.enqueue`) are plain data seams that must never call back into
+this controller. A callback that does re-enter is a broken internal invariant
+(B5), not bad data: it is detected by a thread-local guard and raises
+``AssertionError`` instead of deadlocking on the non-reentrant controller lock.
 """
 
 from __future__ import annotations
@@ -313,6 +319,49 @@ class InterruptClassifier(Protocol):
     def classify_interrupt(self, transcript: str) -> InterruptLabel: ...
 
 
+class _EffectReentryGuard:
+    """Detects an effect callback calling back into the controller.
+
+    The delta-review lock invariant says every ``_apply`` callback (the abort
+    kill, the queue hand-off) is a plain data seam. That is now *enforced*: the
+    guard is a per-controller thread-local flag raised around the
+    effect-application window only, and every public entry point refuses to run
+    while it is set. Without it, a violating callback would deadlock forever on
+    the non-reentrant controller lock raised during ``observe``'s second lock
+    hold — silence, not a crash. Re-entry from ``_classify`` (e.g. a slow
+    classifier that completes the execution it was classified against) stays
+    outside the window and remains the tested stale-drop behaviour.
+    """
+
+    def __init__(self) -> None:
+        self._active = threading.local()
+
+    def check(self, surface: str) -> None:
+        """Raise when the caller re-enters while an effect is being applied."""
+        if getattr(self._active, "flag", False):
+            raise AssertionError(
+                f"BargeInController.{surface} re-entered while an interrupt "
+                "effect was being applied: the kill/enqueue callbacks must be "
+                "plain data seams that never call back into this controller"
+            )
+
+    def applying(self) -> "_ApplyingEffect":
+        return _ApplyingEffect(self._active)
+
+
+class _ApplyingEffect:
+    """Context marking the current thread as inside effect application."""
+
+    def __init__(self, local: "threading.local") -> None:
+        self._local = local
+
+    def __enter__(self) -> None:
+        self._local.flag = True
+
+    def __exit__(self, *_exc: object) -> None:
+        self._local.flag = False
+
+
 @dataclass(frozen=True)
 class InterruptOutcome:
     """One observation: the decision, the effect, and whether it was applied."""
@@ -378,6 +427,7 @@ class BargeInController:
         self._log = log
         self._clock = clock
         self._lock = threading.Lock()
+        self._reentry = _EffectReentryGuard()
         self._state: InterruptState = Idle()
         self._epoch = 0
         self._last_outcome: InterruptOutcome | None = None
@@ -402,6 +452,7 @@ class BargeInController:
 
     def execution_started(self) -> None:
         """Begin a sequence: arm the FSM and clear any previous abort latch."""
+        self._reentry.check("execution_started")
         now = self._clock()
         with self._lock:
             self._epoch += 1
@@ -412,6 +463,7 @@ class BargeInController:
 
     def execution_completed(self) -> StoppingDecision | None:
         """End the sequence; return the abort/steer that stopped it, if any."""
+        self._reentry.check("execution_completed")
         now = self._clock()
         with self._lock:
             previous = self._state
@@ -434,8 +486,11 @@ class BargeInController:
 
         Called from the audio/STT side during execution. Returns an honest
         ``Ignore`` (never a raise, never a fabricated abort) when there is no
-        execution, the transcript is unusable, or the classifier fails.
+        execution, the transcript is unusable, or the classifier fails. A
+        callback that re-enters this controller from an applied effect raises
+        ``AssertionError`` (B5: logic violation, see module docstring).
         """
+        self._reentry.check("observe")
         text = transcript.strip() if isinstance(transcript, str) else ""
         if not text:
             return self._record(
@@ -485,8 +540,12 @@ class BargeInController:
                 # pair interpose, and the then-stale kill would re-arm the
                 # next execution's freshly reset token. Everything _apply
                 # calls (the abort latch, the enqueue hand-off) is a plain
-                # data seam that never calls back into this controller.
-                killed_step, enqueued, detail = self._apply(effect)
+                # data seam that never calls back into this controller —
+                # and that invariant is now *enforced*: the re-entry guard
+                # below crashes a violating callback instead of deadlocking
+                # on this non-reentrant lock (ticket 18).
+                with self._reentry.applying():
+                    killed_step, enqueued, detail = self._apply(effect)
 
         if stale:
             # A slow classifier must not stop a different execution.
@@ -609,6 +668,11 @@ class BargeInController:
                     )
                 try:
                     accepted = bool(self._enqueue(goal))
+                except AssertionError:
+                    # B5: an AssertionError escaping a callback is the
+                    # re-entry guard, a logic violation — it must crash, not
+                    # become a "queue rejected it" degradation.
+                    raise
                 except Exception as exc:  # queue failure is data, not a crash
                     return False, False, f"deferred queue rejected the goal: {exc}"
                 # An idle queue refuses by design (its InvokeNow needs a
