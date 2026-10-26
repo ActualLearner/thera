@@ -252,6 +252,11 @@ QueueOutcome = (
 #: exhaustively (B3).
 TakePendingResult = Dequeued | NothingQueued
 
+#: What ``DeferredQueue.request`` returns: the placement decision is exactly
+#: run-now / park / refuse (B3) — never the cancel/dequeue outcomes, so the
+#: typed-goal entry can match exhaustively.
+PlacementOutcome = Queued | InvokeNow | Dropped
+
 
 @dataclass(frozen=True)
 class QueueTransition:
@@ -487,22 +492,51 @@ class CancelGoalCommand:
 
 
 @dataclass(frozen=True)
+class InvokeGoalCommand:
+    """Runtime typed-goal entry (ticket 19): ``{"type":"invoke","goal":"…"}``.
+
+    The typed goal is dispatched like a spoken goal through the same
+    composition entries: run now when idle, joined to the deferred FIFO when
+    a turn is in flight. Nothing else on stdin produces a turn.
+    """
+
+    goal: str
+
+
+@dataclass(frozen=True)
+class UtteranceCommand:
+    """Transcript-level barge-in (tickets 10/19): ``{"type":"utterance",
+    "transcript":"…"}``.
+
+    The manual-acceptance stand-in for spoken barge-in audio: it routes the
+    transcript through the exact seam the voice path feeds
+    (:meth:`CompositionApp.utterance` — cancel-everything grammar, then the
+    interrupt classifier).
+    """
+
+    transcript: str
+
+
+@dataclass(frozen=True)
 class InvalidSidecarCommand:
     """A malformed/unknown command line; the caller logs it and moves on."""
 
     reason: str
 
 
-SidecarCommand = CancelGoalCommand | InvalidSidecarCommand
+SidecarCommand = CancelGoalCommand | InvokeGoalCommand | UtteranceCommand | InvalidSidecarCommand
 
 
 def parse_sidecar_command(line: object) -> SidecarCommand:
     """Parse one line of the shell → backend stdin protocol.
 
     The wire shape is owned by `src-tauri/src/ipc.rs`; this is the Python-side
-    trust boundary. Corrupt JSON, non-objects, unknown command types, and bad
-    ids all degrade to :class:`InvalidSidecarCommand` (A3). Ticket 17 moves
-    this parsing onto the chosen schema library.
+    trust boundary. Ticket 19 adds the ``invoke``/``utterance`` lines the
+    runbook drives typed goals and transcript-level barge-in with; the shell
+    still only ever sends ``cancel_goal``. Corrupt JSON, non-objects, unknown
+    command types, and bad values all degrade to
+    :class:`InvalidSidecarCommand` (A3). Ticket 17 moves this parsing onto
+    the chosen schema library.
     """
     if not isinstance(line, str) or not line.strip():
         return InvalidSidecarCommand("empty sidecar command line")
@@ -515,14 +549,31 @@ def parse_sidecar_command(line: object) -> SidecarCommand:
             f"sidecar command must be a JSON object, got {type(payload).__name__}"
         )
     command_type = payload.get("type")
-    if command_type != "cancel_goal":
-        return InvalidSidecarCommand(f"unknown sidecar command {command_type!r}")
-    goal_id = payload.get("goal_id")
-    if not isinstance(goal_id, str) or not goal_id:
-        return InvalidSidecarCommand(
-            f"cancel_goal needs a non-empty string goal_id, got {goal_id!r}"
-        )
-    return CancelGoalCommand(goal_id)
+    match command_type:
+        case "cancel_goal":
+            goal_id = payload.get("goal_id")
+            if not isinstance(goal_id, str) or not goal_id:
+                return InvalidSidecarCommand(
+                    f"cancel_goal needs a non-empty string goal_id, got {goal_id!r}"
+                )
+            return CancelGoalCommand(goal_id)
+        case "invoke":
+            goal = payload.get("goal")
+            if not isinstance(goal, str) or not goal.strip():
+                return InvalidSidecarCommand(
+                    f"invoke needs a non-empty string goal, got {goal!r}"
+                )
+            return InvokeGoalCommand(goal.strip())
+        case "utterance":
+            transcript = payload.get("transcript")
+            if not isinstance(transcript, str) or not transcript.strip():
+                return InvalidSidecarCommand(
+                    "utterance needs a non-empty string transcript, "
+                    f"got {transcript!r}"
+                )
+            return UtteranceCommand(transcript.strip())
+        case _:
+            return InvalidSidecarCommand(f"unknown sidecar command {command_type!r}")
 
 
 @dataclass(frozen=True)
@@ -577,13 +628,21 @@ class DeferredQueue:
 
     # -- queue-facing operations ------------------------------------------
 
-    def request(self, goal: str) -> QueueOutcome:
+    def request(self, goal: str) -> PlacementOutcome:
         """Decide what to do with a spoken/written goal.
 
         Returns :class:`InvokeNow` when the queue is idle (the caller must run
         it), :class:`Queued` when appended, or :class:`Dropped` when full/blank.
         """
-        return self._apply(GoalSaid(goal=goal, goal_id=self._new_id()))
+        outcome = self._apply(GoalSaid(goal=goal, goal_id=self._new_id()))
+        match outcome:
+            case Queued() | InvokeNow() | Dropped():
+                return outcome
+            case _ as impossible:
+                # Care-style events leak only to the event subscribers; a
+                # placement event can never produce them (B3: the impossible
+                # arm crashes loudly instead of lying about it).
+                raise AssertionError(f"placement produced a non-placement outcome: {impossible}")
 
     def enqueue(self, goal: str) -> bool:
         """The ticket-10 barge-in seam: True only when the goal *was queued*.
@@ -652,11 +711,27 @@ class DeferredQueue:
                 assert_never(unreachable)
 
     def handle_command(self, line: str) -> QueueOutcome | InvalidSidecarCommand:
-        """Apply one sidecar stdin line (HUD click cancellation)."""
+        """Apply one queue-relevant sidecar stdin line (HUD click cancellation).
+
+        Only ``cancel_goal`` is a queue command: the ``invoke`` / ``utterance``
+        lines belong to the composition entry (:class:`CompositionApp`), and
+        reaching this queue-relevant surface with them is a routing mistake
+        that degrades with a labelled reason, never a turn.
+        """
         command = parse_sidecar_command(line)
         match command:
             case CancelGoalCommand(goal_id=goal_id):
                 return self.cancel(goal_id)
+            case InvokeGoalCommand():
+                return InvalidSidecarCommand(
+                    "invoke-goal is not a queue command; it is dispatched by "
+                    "the composition entry"
+                )
+            case UtteranceCommand():
+                return InvalidSidecarCommand(
+                    "utterance is not a queue command; it is dispatched by "
+                    "the composition entry"
+                )
             case InvalidSidecarCommand():
                 return command
             case _ as unreachable:
@@ -715,11 +790,13 @@ __all__ = [
     "GoalSaid",
     "Idle",
     "InvalidSidecarCommand",
+    "InvokeGoalCommand",
     "InvokeNow",
     "NoChange",
     "NotAQueueCommand",
     "NothingQueued",
     "NothingToCancel",
+    "PlacementOutcome",
     "Queued",
     "QueueEvent",
     "QueueGoal",
@@ -732,6 +809,7 @@ __all__ = [
     "SequenceStarted",
     "SidecarCommand",
     "TakeNext",
+    "UtteranceCommand",
     "VoiceCommand",
     "VoiceIgnored",
     "outcome_changes_snapshot",

@@ -23,11 +23,11 @@
 
 ## Acceptance criteria
 
-- [ ] Capture seam injectable; hermetic tests drive fake PCM frames through the real endpointing → pipeline path (no real audio device in tests, A2).
-- [ ] Real-device capture implemented behind the injectable seam; where it can't be verified headlessly, the ticket file says so — no fake passes.
-- [ ] Runbook exists and each manual step is reproducible against the landed code; the degraded-no-key path is drafted explicitly.
-- [ ] Backend suite green with the new extra declared; contracts 0 lines.
-- [ ] HITL tail: user runs the checklist and reports back — this is the milestone's "I ran and tried it" gate.
+- [x] Capture seam injectable; hermetic tests drive fake PCM frames through the real endpointing → pipeline path (no real audio device in tests, A2). — 29 tests in `backend/tests/test_capture.py` (+3 in the exhaustiveness/settings/deferred-guards): fake 16 kHz mono PCM frames through the real `EndpointingController` → `Pipeline.voice_turn`, source-failure → `SOURCE_FAILED` pinned, B3 unions closed via `get_type_hints` dispatch checks, `classify_capture_failure` tested with synthetic messages, a real `webrtcvad` flags test (importorskip) and a live-device test env-gated to real hardware. Controls all injectable (`ProviderSeams.stt/frame_reader/speech_flags/spawn_thread`).
+- [x] Real-device capture implemented behind the injectable seam; where it can't be verified headlessly, the ticket file says so — no fake passes. — `SoundDeviceFrameReader` (lazy stream open, retire-on-failure) + `WebRtcVadFlags` in `backend/thera/audio/capture.py`; sounddevice verified importable in the venv but **no real microphone end-to-end run happened on this machine** (PortAudio native lib absent — its open-failure path is exercised env-gated). Live-only pending for a desktop session with a mic + `libportaudio2`: real speech onset → real endpoint, and the real wording of the `device-busy`/`permission-denied` messages (labels are message-classified per B3 from synthetic text).
+- [x] Runbook exists and each manual step is reproducible against the landed code; the degraded-no-key path is drafted explicitly. — `docs/runbook-first-run.md`: prerequisites, env keys (`TYPESAFE_API_KEY`/`NEBIUS_API_KEY` — no `.env` auto-loader, exported env only), launch (`PORT=5173 npm run serve` + `npm run tauri dev`, headless sidecar alternative), 9-step checklist with expected-result wording captured **code-verified headlessly** (boot transcript, corrupt-settings line, no-key invoke → STOPPED frames reproduced during this ticket) and every desktop/mic step labelled live-only. Latency numbers stay design targets (A5).
+- [x] Backend suite green with the new extra declared; contracts 0 lines. — pytest **972 passed** (937 baseline + 35 new); mypy **Success, 79 source files**; node **55 pass**; `git diff integration/runnable-app -- backend/thera/contracts.py` = **0 lines**. `[audio]` extra declared in `backend/pyproject.toml` (`sounddevice`, `webrtcvad-wheels`; upstream `webrtcvad` is sdist-only C build — wheels extra keeps B8 lean + installable).
+- [ ] HITL tail: user runs the checklist and reports back — this is the milestone's "I ran and tried it" gate. — **Unticked pending the user run of `docs/runbook-first-run.md` §4** (needs a desktop with mic + free X11 seat + sponsor keys).
 
 ## Blocked by
 
