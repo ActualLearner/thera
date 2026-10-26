@@ -16,6 +16,16 @@ dev = [
     "pytest-asyncio>=0.23",
     "mypy>=1.8",
 ]
+# Real voice capture front-end (ticket 19; B8 lean-choice, injected seams):
+# sounddevice = PortAudio PCM capture — handled by review, hand-correctness
+# cannot be had for realtime audio I/O. webrtcvad-wheels = the Google WebRTC
+# VAD C extension prebuilt (same `webrtcvad` import name as upstream
+# `webrtcvad`, which is sdist-only and needs a C toolchain); a real VAD beats
+# hand-rolled energy picking where speech decisions matter.
+audio = [
+    "sounddevice>=0.4.6",
+    "webrtcvad-wheels>=2.0.14",
+]
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -50,13 +60,18 @@ check_untyped_defs = false
 
 [[tool.mypy.overrides]]
 # No type stubs exist for these third-party deps; the blanket is per-module,
-# never global (ADR-0008 §3).
+# never global (ADR-0008 §3). Ticket 19 adds the audio-extra modules their
+# capture/flags front-end imports lazily behind injectable seams.
 module = [
         "Xlib.*",
         "websocket.*",
         "pyatspi",
         "pyatspi.*",
         "latency_smoke",
+        "sounddevice",
+        "sounddevice.*",
+        "webrtcvad",
+        "webrtcvad.*",
     ]
 ignore_missing_imports = true
 

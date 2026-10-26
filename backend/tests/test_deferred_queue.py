@@ -35,6 +35,7 @@ from thera.queue.deferred import (
     GoalSaid,
     Idle,
     InvalidSidecarCommand,
+    InvokeGoalCommand,
     InvokeNow,
     NoChange,
     NothingQueued,
@@ -46,6 +47,7 @@ from thera.queue.deferred import (
     SequenceFinished,
     SequenceStarted,
     TakeNext,
+    UtteranceCommand,
     VoiceIgnored,
     outcome_changes_snapshot,
     parse_sidecar_command,
@@ -399,6 +401,11 @@ def test_malformed_sidecar_commands_degrade_without_raising() -> None:
         "{}",
         '{"type":"unknown"}',
         '{"type":"cancel_goal"}',
+        '{"type":"invoke"}',
+        '{"type":"invoke","goal":123}',
+        '{"type":"invoke","goal":"   "}',
+        '{"type":"utterance"}',
+        '{"type":"utterance","transcript":"  "}',
     ):
         command = parse_sidecar_command(line)
         assert isinstance(command, InvalidSidecarCommand), line
@@ -407,6 +414,31 @@ def test_malformed_sidecar_commands_degrade_without_raising() -> None:
     assert parse_sidecar_command('{"type":"cancel_goal","goal_id":"g9"}') == (
         CancelGoalCommand("g9")
     )
+
+
+def test_invoke_and_utterance_command_lines_parse_to_typed_commands() -> None:
+    """The ticket-19 stdin lines: runtime typed-goal entry and the
+    transcript-level barge-in (both string-validated, whitespace-stripped)."""
+    assert parse_sidecar_command(
+        '{"type":"invoke","goal":"  open the browser "}'
+    ) == InvokeGoalCommand("open the browser")
+    assert parse_sidecar_command(
+        '{"type":"utterance","transcript":" stop "}'
+    ) == UtteranceCommand("stop")
+
+
+def test_non_queue_command_lines_never_reach_the_queue_fsm() -> None:
+    """`DeferredQueue.handle_command` stays a queue-relevant surface: the
+    invoke/utterance lines are the composition entry's to dispatch."""
+    queue = DeferredQueue(id_factory=_Ids("g1"))
+    for line in (
+        '{"type":"invoke","goal":"open the browser"}',
+        '{"type":"utterance","transcript":"stop"}',
+    ):
+        outcome = queue.handle_command(line)
+        assert isinstance(outcome, InvalidSidecarCommand), line
+        assert "composition entry" in outcome.reason
+    assert len(queue) == 0
 
 
 def test_concurrent_enqueues_never_exceed_the_cap() -> None:

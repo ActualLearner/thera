@@ -15,7 +15,15 @@ Nothing here is optional machinery: the returned :class:`Composition` holds
 every composed seam so a caller (and the tests) can inspect the wiring, and
 :class:`CompositionApp` is the interactive entry surface — typed goal
 (``invoke``), transcript-level utterance (``utterance``), one sidecar stdin
-line (``stdin_command``).
+line (``stdin_command``): HUD cancels, runtime typed goals (``invoke``), and
+transcript-level barge-in lines (``utterance``; ticket 19). The mic capture
+front-end is composed only behind the ``voice_capture`` settings flag (default
+off): :class:`~thera.audio.capture.MicCaptureService` started on its own
+thread, its endpointed turns serialized with typed turns by one lock.
+
+calls the audio side's
+:class:`~thera.audio.endpointing.EndpointingController`-decided turns
+(ticket 19).
 
 All machine-external seams stay injectable through :class:`ProviderSeams`:
 tests boot the real composition with fake provider HTTP, a gated controller
@@ -36,8 +44,26 @@ import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Protocol, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Protocol,
+    assert_never,
+    cast,
+)
 
+from thera.audio.capture import (
+    CaptureCause,
+    CaptureStart,
+    FrameReader,
+    MicAudioSource,
+    MicCaptureDegraded,
+    MicCaptureService,
+    MicCaptureStarted,
+    SpeechFlags,
+    start_mic_capture,
+)
 from thera.audio.endpointing import EndpointingController
 from thera.audio.stt import StreamingSTT
 from thera.chatlog import AnyChatRecord, ChatLog, ChatRecord, chat_frame
@@ -59,10 +85,17 @@ from thera.memory.search import MemorySearchService
 from thera.memory.state import PcStateSnapshot, pc_state_snapshot
 from thera.planning.tier1 import Tier1Planner
 from thera.queue.deferred import (
+    CancelGoalCommand,
     DeferredQueue,
+    Dropped,
     InvalidSidecarCommand,
+    InvokeGoalCommand,
+    InvokeNow,
     QueueOutcome,
+    Queued,
+    UtteranceCommand,
     VoiceIgnored,
+    parse_sidecar_command,
 )
 from thera.settings import SettingsStatus, SettingsStore, default_settings_path
 
@@ -161,6 +194,17 @@ class HttpPost(Protocol):
     def post(self, url: str, **kwargs: Any) -> Any: ...
 
 
+class Transcriber(Protocol):
+    """The pipeline STT seam (ticket-01 shape: one blob → one transcript).
+
+    Production never injects it (the real sidecar keeps the honest stub
+    until the Parakeet wire protocol is confirmed); a test injects a canned
+    transcriber so the voice path can be driven end to end hermetically.
+    """
+
+    def transcribe(self, audio: bytes) -> str: ...
+
+
 @dataclass(frozen=True)
 class ProviderSeams:
     """The machine-external seams boot can replace (tests inject fakes).
@@ -183,6 +227,17 @@ class ProviderSeams:
       ``LinuxController`` without a grounding resolver (honest
       ``no_grounding`` on ``gui_click``); a caller may inject one without
       boot gaining its real builder.
+    - ``stt``: the voice-path STT seam. ``None`` keeps the production
+      ``StreamingSTT.from_env()`` (the honest stub — the Parakeet wire
+      protocol is unconfirmed in-repo).
+    - ``frame_reader`` / ``speech_flags``: the ticket-19 capture seams.
+      ``None`` keeps the real device defaults (``sounddevice`` capture,
+      ``webrtcvad`` flags; only when the ``voice_capture`` settings flag is
+      on and the ``audio`` extra is importable).
+    - ``spawn_thread``: where the voice-capture loop and the typed-goal
+      workers are started. ``None`` → real daemon threads; tests inject a
+      recorder so no thread is ever started and no turn runs unexpectedly
+      (A2).
     """
 
     tier1_http: HttpPost | None = None
@@ -193,6 +248,10 @@ class ProviderSeams:
     warm_open_session: Callable[[object], WarmSession] | None = None
     frame_write: Callable[[str], None] | None = None
     resolver: GroundingResolver | None = None
+    stt: Transcriber | None = None
+    frame_reader: FrameReader | None = None
+    speech_flags: SpeechFlags | None = None
+    spawn_thread: Callable[[Callable[[], None]], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -216,11 +275,45 @@ class Composition:
     seams: ProviderSeams
     warm: WarmService | None = None
     x11_pool: "X11CommandSink | None" = None
+    #: Ticket 19: the mic capture front-end started at boot, or the labelled
+    #: degradation saying why it could not be (extra missing, device trouble).
+    #: ``None`` when the ``voice_capture`` settings flag is off.
+    voice: CaptureStart | None = None
 
 
 # ---------------------------------------------------------------------------
 # The interactive entry surface
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class TypedGoalStarted:
+    """The typed goal runs now, on its own worker thread (protocol loop free)."""
+
+    goal: str
+
+
+@dataclass(frozen=True)
+class TypedGoalQueued:
+    """A turn is in flight; the goal joined the deferred FIFO (auto-drains)."""
+
+    goal: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class TypedGoalDropped:
+    """The goal was refused (blank or full FIFO) with the queue's reason."""
+
+    goal: str
+    reason: str
+
+
+TypedGoalOutcome = TypedGoalStarted | TypedGoalQueued | TypedGoalDropped
+
+
+def _spawn_daemon_thread(run: Callable[[], None]) -> None:
+    threading.Thread(target=run, name="thera-typed-goal", daemon=True).start()
 
 
 class CompositionApp:
@@ -231,6 +324,13 @@ class CompositionApp:
     that same turn). ``utterance`` and ``stdin_command`` are the
     cross-thread entries — the barge-in controller and the deferred queue
     serialize their own state.
+
+    Ticket 19: at most one turn runs at a time, serialized by an internal
+    turn lock the composition owns. A runtime typed goal from stdin runs on
+    its own worker thread (spawn seam) so the protocol loop is never blocked
+    by a turn; a goal arriving while a turn is in flight joins the deferred
+    FIFO and drains automatically with that turn — the same words the
+    barge-in path would slot it into.
     """
 
     def __init__(
@@ -239,10 +339,15 @@ class CompositionApp:
         pipeline: Pipeline,
         barge_in: BargeInController,
         queue: DeferredQueue,
+        spawn_thread: Callable[[Callable[[], None]], None] | None = None,
     ) -> None:
         self._pipeline = pipeline
         self._barge_in = barge_in
         self._queue = queue
+        self._spawn_thread = (
+            spawn_thread if spawn_thread is not None else _spawn_daemon_thread
+        )
+        self._turn_lock = threading.Lock()
 
     @property
     def pipeline(self) -> Pipeline:
@@ -265,14 +370,77 @@ class CompositionApp:
             return self._barge_in.observe(transcript)
         return decision
 
-    def stdin_command(self, line: str) -> QueueOutcome | InvalidSidecarCommand:
-        """One sidecar stdin line (HUD cancel clicks, and anything the shell
-        adds later); malformed lines degrade with a reason, never raise."""
-        return self._queue.handle_command(line)
+    def voice_turn(self, source: MicAudioSource) -> PipelineResult:
+        """One endpointed voice turn, serialized with typed turns.
+
+        Blocks while an earlier turn finishes (the endpoint decision is
+        already builtin to the source — wait here is FIFO queueing, not a
+        lost turn), then runs the unchanged plan/execute slice on the
+        captured audio. Never two pipelines at once.
+        """
+        with self._turn_lock:
+            return self._pipeline.handle_audio_source(source)
+
+    def stdin_command(
+        self, line: str
+    ) -> QueueOutcome | InvalidSidecarCommand | TypedGoalOutcome | InterruptOutcome:
+        """One sidecar stdin line; malformed lines degrade with a reason,
+        never raise.
+
+        ``cancel_goal`` (HUD click) and ``utterance`` (transcript-level
+        barge-in, the shipped ticket-10 seam) route to the queue/barge-in
+        entries; ``invoke`` (ticket 19's runtime typed-goal entry) runs the
+        goal now when Thera is idle and joins the deferred FIFO while a
+        turn is in flight.
+        """
+        command = parse_sidecar_command(line)
+        match command:
+            case CancelGoalCommand(goal_id=goal_id):
+                return self._queue.cancel(goal_id)
+            case InvokeGoalCommand(goal=goal):
+                return self._typed_goal(goal)
+            case UtteranceCommand(transcript=transcript):
+                return self.utterance(transcript)
+            case InvalidSidecarCommand():
+                return command
+            case _ as unreachable:
+                assert_never(unreachable)
 
     def queue_length(self) -> int:
         """Deferred goals currently queued (the drain runs them FIFO)."""
         return len(self._queue)
+
+    # -- typed-goal entry (ticket 19) ---------------------------------------
+
+    def _typed_goal(self, goal: str) -> TypedGoalOutcome:
+        """Run ``goal`` now, or park it FIFO when a turn is in flight.
+
+        The placement decision is the queue FSM's, made once: idle →
+        ``InvokeNow`` (caller duty: run it now on a worker thread, off the
+        protocol thread), in-flight → ``Queued`` (the in-flight turn's own
+        drain runs it FIFO), refused → ``Dropped`` (blank/overflowed) with
+        the queue's reason. The worker waits on the turn lock, so two
+        idle-window invokes serialize instead of racing the pipeline.
+        """
+        outcome = self._queue.request(goal)
+        match outcome:
+            case InvokeNow():
+                self._spawn_thread(lambda: self._run_turn(goal))
+                return TypedGoalStarted(goal=goal)
+            case Queued():
+                return TypedGoalQueued(
+                    goal=goal,
+                    reason="a turn is in flight; goal joined the deferred FIFO (auto-drains after it)",
+                )
+            case Dropped():
+                return TypedGoalDropped(goal=goal, reason=outcome.reason)
+            case _ as unreachable:
+                assert_never(unreachable)
+
+    def _run_turn(self, goal: str) -> None:
+        """The typed goal worker: one serialized turn (starts + drains)."""
+        with self._turn_lock:
+            self._pipeline.handle_transcript(goal)
 
 
 # ---------------------------------------------------------------------------
@@ -312,7 +480,8 @@ def boot(
             (:class:`ProviderSeams`).
 
     Boot does no network or display I/O: every external touch is lazy and
-    belongs to first use (provider calls, profile write, X11 open, CDP warm).
+    belongs to first use (provider calls, profile write, X11 open, CDP warm,
+    mic stream open on the capture thread's first read).
     """
     seams = seams if seams is not None else ProviderSeams()
     profile_builder = seams.profile_builder or _default_profile_builder
@@ -399,7 +568,7 @@ def boot(
         memory=memory,
     )
     pipeline = Pipeline(
-        stt=StreamingSTT.from_env(),
+        stt=seams.stt if seams.stt is not None else StreamingSTT.from_env(),
         planner=planner,
         executor=executor,
         emit=lambda event: wire.write_frame(event_frame(event)),
@@ -411,7 +580,40 @@ def boot(
         deferred_queue=queue,
     )
 
-    app = CompositionApp(pipeline=pipeline, barge_in=barge_in, queue=queue)
+    app = CompositionApp(
+        pipeline=pipeline, barge_in=barge_in, queue=queue, spawn_thread=seams.spawn_thread
+    )
+
+    # 9. Voice capture (ticket 19): strictly behind the settings flag (default
+    # off, the same conservative pattern as ticket 18's machine-risk flags)
+    # AND the ``audio`` extra's imports. When either is missing the
+    # degradation is labelled and logged once here — the stdin/typed path is
+    # unaffected either way. The loop itself is started on its own thread
+    # (off the protocol thread's critical path) and opens no device at boot.
+    voice: CaptureStart | None = None
+    if settings.values.voice_capture:
+        voice = start_mic_capture(
+            on_turn=app.voice_turn,
+            frames=seams.frame_reader,
+            flags=seams.speech_flags,
+            thread_starter=seams.spawn_thread,
+            log=_wire_error,
+        )
+        match voice:
+            case MicCaptureDegraded(cause=cause, reason=reason):
+                _wire_error(
+                    f"voice capture: DEGRADED — {reason}; "
+                    "the typed path is fully functional"
+                )
+                assert isinstance(cause, CaptureCause)
+            case MicCaptureStarted():
+                _wire_error(
+                    "voice capture: enabled; mic capture loop started on its "
+                    "own thread (endpointing decides turn ends)"
+                )
+            case _ as unreachable:
+                assert_never(unreachable)
+
     return Composition(
         settings=settings,
         classifier=classifier,
@@ -430,6 +632,7 @@ def boot(
         seams=seams,
         warm=warm,
         x11_pool=x11_pool,
+        voice=voice,
     )
 
 

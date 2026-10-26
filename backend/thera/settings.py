@@ -1,8 +1,8 @@
 """User settings — typed, best-effort persisted at ``~/.thera/settings.json``.
 
-The file is a flat JSON object with six typed fields (the field names are the
+The file is a flat JSON object with seven typed fields (the field names are the
 user-facing vocabulary from the ticket; four shipped with ticket 08, the two
-machine-risk flags with ticket 18):
+machine-risk flags with ticket 18, the voice-capture flag with ticket 19):
 
 * ``vision_toggle`` (bool, default ``False``) — ADR-0006: vision off.
 * ``input_modes`` (enum, default ``hold-to-talk``) — how a turn starts.
@@ -12,6 +12,10 @@ machine-risk flags with ticket 18):
   service; off so a machine without Chrome only ever pays the spawn fallback.
 * ``native_x11`` (bool, default ``False``) — ticket-16 pooled native X11
   command path; off keeps every xdotool/wmctrl action on the spawn fallback.
+* ``voice_capture`` (bool, default ``False``) — ticket-19 real mic capture
+  front-end; off so a machine without a microphone or the ``audio`` extra
+  only ever runs the typed path (the same conservative pattern as the two
+  machine-risk flags).
 
 ``rescan_pc`` is deliberately **not** a field. It is an action exposed as
 :meth:`SettingsStore.rescan_pc`, and it never lands in this file.
@@ -106,7 +110,7 @@ class SettingsStatus(str, Enum):
 
 @dataclass(frozen=True)
 class SettingsValues:
-    """The six typed settings with their documented defaults."""
+    """The seven typed settings with their documented defaults."""
 
     vision_toggle: bool = False
     input_modes: InputMode = InputMode.HOLD_TO_TALK
@@ -114,6 +118,7 @@ class SettingsValues:
     voice_verbosity: VoiceVerbosity = VoiceVerbosity.SMART_ON_ERROR
     prewarm_cdp: bool = False
     native_x11: bool = False
+    voice_capture: bool = False
 
     def __post_init__(self) -> None:
         """Normalise enum strings and reject untyped values at construction.
@@ -134,6 +139,7 @@ class SettingsValues:
             "voice_verbosity": self.voice_verbosity.value,
             "prewarm_cdp": self.prewarm_cdp,
             "native_x11": self.native_x11,
+            "voice_capture": self.voice_capture,
         }
 
 
@@ -169,6 +175,7 @@ _FIELD_NAMES: tuple[str, ...] = (
     "voice_verbosity",
     "prewarm_cdp",
     "native_x11",
+    "voice_capture",
 )
 
 _BOOL_FIELDS = frozenset(
@@ -177,6 +184,7 @@ _BOOL_FIELDS = frozenset(
         "vision_needed_popup_toggle",
         "prewarm_cdp",
         "native_x11",
+        "voice_capture",
     }
 )
 _ENUM_FIELDS: dict[str, type[Enum]] = {

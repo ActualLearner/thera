@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real Agent Backend sidecar entry — what the Tauri shell spawns (ticket 18).
+"""Real Agent Backend sidecar entry — what the Tauri shell spawns.
 
 Constructs the full composition from settings via :func:`thera.composition.boot`
 and runs the existing sidecar protocol, exactly as ``fake_backend.py`` frames
@@ -8,17 +8,19 @@ it (this is the same stdin/stdout surface the shell already speaks):
     stdout  → one JSON line per frame: frozen `HudEvent` dicts, the
               provisional queue snapshots `{"queue": [goal, ...]}`, and the
               ticket-15 chat/audit records `{"chat": {id, timestamp, kind, …}}`.
-    stdin   → one JSON line per command: `{"type": "cancel_goal", "goal_id": …}`.
+    stdin   → one JSON line per command:
+              `{"type": "cancel_goal", "goal_id": …}` (HUD click),
+              `{"type": "invoke", "goal": …}` (runtime typed-goal entry),
+              `{"type": "utterance", "transcript": …}`
+              (transcript-level barge-in, as ticket 10 shipped it).
 
 The machine seams (provider HTTP, controller runner, profile scan, X11, warm)
 are the real defaults here — this file injects nothing. A missing
 ``TYPESAFE_API_KEY`` boots the honest degraded classifier (agrees-with-floor),
 never a crash; a missing ``NEBIUS_API_KEY`` makes plans fail honestly per turn.
-
-Goal entry: in this build goals arrive through the composition's
-``CompositionApp`` surface — the voice/audio path that ticket 19 captures into
-it (and ``--goal`` for dev scripts). Stdin carries only the shell protocol it
-owns today (HUD cancel clicks); unknown lines degrade with a stderr note.
+Voice capture (ticket 19) starts only behind the ``voice_capture`` settings
+flag with the ``[audio]`` extra importable; any of its failures degrade with
+one honest stderr line and the typed path stays fully functional.
 
 Run:  python3 backend/scripts/thera_backend.py [--settings PATH] [--goal TEXT]
 """
@@ -109,11 +111,22 @@ def main(argv: list[str] | None = None) -> int:
         "(spawn fallback stays exact when off)"
     )
 
+    # Voice capture (ticket 19): boot already logged the enabled/degraded
+    # line via the composition; here only the off-state note is added.
+    if not composed.settings.values.voice_capture:
+        _stderr(
+            "voice capture: off (settings flag voice_capture=false; "
+            "enable it in ~/.thera/settings.json plus the [audio] extra)"
+        )
+
     for goal in args.goal:
         _stderr(f"dev typed goal: {goal!r}")
         composed.app.invoke(goal)
 
-    _stderr("real backend up — serving sidecar protocol (stdin cancels; goal entry via ticket-19 audio path)")
+    _stderr(
+        "real backend up — serving sidecar protocol "
+        "(stdin: HUD cancels, typed-goal invoke, utterance barge-in)"
+    )
 
     serve(composed.app)
     return 0

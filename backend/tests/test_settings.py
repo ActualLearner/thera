@@ -87,7 +87,7 @@ def test_settings_values_rejects_untyped_construction(kwargs, needle):
         SettingsValues(**kwargs)
 
 
-def test_round_trip_persists_all_six_typed_fields(tmp_path):
+def test_round_trip_persists_all_seven_typed_fields(tmp_path):
     path = tmp_path / "settings.json"
     store = _store(tmp_path, path)
 
@@ -97,6 +97,7 @@ def test_round_trip_persists_all_six_typed_fields(tmp_path):
     assert store.set("voice_verbosity", VoiceVerbosity.FULL_VOICE).saved
     assert store.set("prewarm_cdp", True).saved
     assert store.set("native_x11", True).saved
+    assert store.set("voice_capture", True).saved
 
     reloaded = _store(tmp_path, path)
     assert reloaded.status is SettingsStatus.OK
@@ -111,9 +112,11 @@ def test_round_trip_persists_all_six_typed_fields(tmp_path):
         "voice_verbosity",
         "prewarm_cdp",
         "native_x11",
+        "voice_capture",
     }
     assert data["input_modes"] == "wake-word"
     assert data["voice_verbosity"] == "full-voice"
+    assert data["voice_capture"] is True
 
 
 def test_machine_risk_flags_default_off(tmp_path):
@@ -140,6 +143,33 @@ def test_machine_risk_flags_reject_non_boolean_values(tmp_path):
     assert store.values.prewarm_cdp is False
     assert store.set("native_x11", 1).saved is False
     assert store.values.native_x11 is False
+
+
+def test_voice_capture_flag_defaults_off_and_is_strictly_boolean(tmp_path):
+    """The ticket-19 voice flag follows the same conservative pattern as the
+    machine-risk flags: off when absent from the file, and a wrong-typed
+    value in the file makes the file corrupt with the field named (A3)."""
+    fresh = _store(tmp_path)
+    assert fresh.values.voice_capture is False
+
+    store = _store(tmp_path)
+    assert store.set("voice_capture", "on").saved is False
+    assert store.values.voice_capture is False
+
+    # An older settings file that predates the flag loads fine, flag off.
+    _write_json(tmp_path / "elsewhere.json", {"vision_toggle": True})
+    reloaded = _store(tmp_path, tmp_path / "elsewhere.json")
+    assert reloaded.status is SettingsStatus.OK
+    assert reloaded.values.voice_capture is False
+
+    # And a wrong-typed value inside the file is corruption, never coercion.
+    _write_json(
+        tmp_path / "bad.json",
+        {"voice_capture": "yes"},
+    )
+    corrupt = _store(tmp_path, tmp_path / "bad.json")
+    assert corrupt.corrupt is True
+    assert "voice_capture" in (corrupt.reason or "")
 
 
 def test_partial_file_defaults_only_the_absent_fields(tmp_path):
