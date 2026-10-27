@@ -29,11 +29,6 @@ Single-context repo. This is the ubiquitous language for all specs, tickets, and
 | **Enqueue (Defer)** | User intent: queue a goal to run after the current ActionSequence completes (`"when you're done, do X"` / `"after that, do Y"`). Stored in Deferred Queue, auto-executed in order. Cancellable via voice (`"forget the queued one"`) and via HUD. | — |
 | **Barge-in** | The acoustic event of the user speaking while Executor or Tier 2 is active. Barge-in audio is routed to the Interrupt Classifier, not to STT→Tier 1 directly. | Not an intent; the transport |
 | **Parakeet** | NVIDIA Parakeet STT model via Nebius. Streaming speech-to-text for initial request capture. | — |
-  - Addendum (2026-10-26, ticket 22): the *shipped* streaming STT transport
-    today is Deepgram streaming (`STTTransport` seam,
-    `DEEPGRAM_API_KEY`; research doc
-    `docs/research/free-provider-options-2026-10-26.md` Q2). Parakeet-via-
-    Nebius stays design intent until that key arrives — no stickers claimed.
 | **Nebius Token Factory** | Nebius inference + fine-tuning API. Serves Parakeet, Nemotron-Nano/Super/Ultra, and any per-session adapters. | — |
 | **Nebius Serverless Endpoint / Job** | Nebius deployment primitives. Endpoints serve inference, Jobs run async simulation/batch work. | — |
 | **Tavily** | Search API. Used as a `memory_search`-adjacent tool for docs/web retrieval when PC/episode search is insufficient. Bonus prize eligibility. | — |
@@ -46,6 +41,12 @@ Single-context repo. This is the ubiquitous language for all specs, tickets, and
     embedding model (B8: not added). The "vector `episodes.db`" wording in
     the glossary is the design intent; true vector recall is a named
     follow-up (milestone-2 backlog), not a silent claim.
+- **Shipped STT transport vs design intent.** The `Parakeet` glossary row above names the design-intent model; the transport actually selected today is Deepgram.
+  - Addendum (2026-10-26, ticket 22): the *shipped* streaming STT transport
+    today is Deepgram streaming (`STTTransport` seam,
+    `DEEPGRAM_API_KEY`; research doc
+    `docs/research/free-provider-options-2026-10-26.md` Q2). Parakeet-via-
+    Nebius stays design intent until that key arrives — no stickers claimed.
 - **Interrupt ≠ Tier 1 tool choice.** The Interrupt Classifier (`abort/steer/enqueue/ignore`) runs *during* execution on streaming audio. Tier 1's `memory_search` tool choice runs *at planning time* on transcribed text.
 - The four user intents recognized via voice are: `Invoke`, `Abort`, `Steer`, `Enqueue`. `Steer` is the single label for any mid-flight correction (whether `actually do X instead` or `use Firefox instead`). The Interrupt Classifier detects them; Tier 1 never reclassifies a barge-in.
 - **Executor is single-threaded** for the hackathon. Parallel ActionSequences / sub-agents are out of scope and tracked as a post-hackathon exploration (focus contention via `xdotool`/`wmctrl` makes true parallelism unsafe on a single desktop).

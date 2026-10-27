@@ -170,7 +170,8 @@ def test_boot_names_the_selected_stt_provider(tmp_path, monkeypatch, capsys):
     notes = _stt_notes(capsys.readouterr().err)
     assert notes == [
         "stt: provider deepgram-streaming (model nova-3) — "
-        "voice turns stream partials then finals"
+        "partials stream over the wire; the voice turn acts on the "
+        "committed final"
     ]
 
     monkeypatch.delenv("DEEPGRAM_API_KEY")
@@ -521,6 +522,8 @@ def test_typesafe_key_still_takes_the_primary_leg(tmp_path, monkeypatch):
     """Selection order, first leg: a resolved TYPESAFE key keeps Jev as the
     classifier even when a Groq key is also present (calibration win)."""
     _clear_classifier_env(monkeypatch)
+    stderr = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", stderr)
     composed = boot(
         _settings_file(tmp_path),
         episodes_path=tmp_path / "memory" / "episodes.db",
@@ -538,6 +541,13 @@ def test_typesafe_key_still_takes_the_primary_leg(tmp_path, monkeypatch):
     )
     assert isinstance(composed.classifier, JevClassifierClient)
     assert composed.classifier.api_key == "test-classifier-key"
+    # The Jev-live branch is not silent next to the fallback/degraded notes:
+    # the same "live key" inventory note the pre-ticket-23 sidecar printed.
+    assert "classifier: live TYPESAFE key found" in stderr.getvalue()
+    # only once — the note documents the resolved leg, nothing more.
+    assert stderr.getvalue().count("classifier: live TYPESAFE key found") == 1
+    assert "Groq fallback" not in stderr.getvalue()
+    assert "DEGRADED" not in stderr.getvalue()
 
 
 def test_no_typesafe_key_selects_the_groq_fallback_and_boots_openly(tmp_path, monkeypatch):

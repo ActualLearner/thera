@@ -60,7 +60,7 @@ def test_stream_yields_events_from_transport():
     assert list(stt.stream(b"pcm-bytes")) == events
 
 
-def test_final_transcript_is_the_last_final_event():
+def test_final_transcript_is_committed_not_the_last_partial():
     events = [
         TranscriptEvent(text="open", final=False),
         TranscriptEvent(text="open youtube", final=True),
@@ -68,6 +68,19 @@ def test_final_transcript_is_the_last_final_event():
     stt = StreamingSTT(transport=FakeTransport(events))
 
     assert stt.transcribe(b"pcm-bytes") == "open youtube"
+
+
+def test_final_transcript_joins_every_final_in_wire_order():
+    """Two utterances inside one turn window BOTH survive (no last-final
+    overwrite): the committed transcript is the finals joined in order."""
+    events = [
+        TranscriptEvent(text="open", final=False),
+        TranscriptEvent(text="open youtube", final=True),
+        TranscriptEvent(text="and search my tickets", final=True),
+    ]
+    stt = StreamingSTT(transport=FakeTransport(events))
+
+    assert stt.transcribe(b"pcm-bytes") == "open youtube and search my tickets"
 
 
 def test_config_defaults_come_from_env(monkeypatch):
@@ -244,6 +257,40 @@ def test_deepgram_undecodable_frame_degrades_labelled_never_fabricates():
     assert socket.closed is True
 
 
+def test_deepgram_error_frame_stops_the_turn_with_the_frame_text():
+    """A vendor Error frame mid-stream is a labelled turn stop carrying the
+    frame's own error text — never a silent skip: the turn ends honestly
+    with the partials already yielded as all it claims."""
+    socket = FakeDeepgramSocket(
+        [
+            '{"type": "Results", "is_final": true, "channel": '
+            '{"alternatives": [{"transcript": "open", "confidence": 0.9}]}}',
+            '{"type": "Error", "description": "transcription quota exceeded"}',
+        ]
+    )
+    transport = _deepgram_transport(socket)
+
+    with pytest.raises(DeepgramSTTError) as excinfo:
+        list(transport.transcribe(b"pcm"))
+
+    message = str(excinfo.value)
+    assert "Error frame" in message
+    assert "transcription quota exceeded" in message
+    assert socket.closed is True
+
+
+def test_deepgram_error_frame_text_is_read_from_the_message_field():
+    """The vendor's second Error-frame spelling (`message`, not
+    `description`) is read the same way."""
+    socket = FakeDeepgramSocket(['{"type": "Error", "message": "bad audio frame"}'])
+    transport = _deepgram_transport(socket)
+
+    with pytest.raises(DeepgramSTTError) as excinfo:
+        list(transport.transcribe(b"pcm"))
+
+    assert "deepgram sent an Error frame: bad audio frame" in str(excinfo.value)
+
+
 def test_deepgram_auth_rejection_is_labelled_not_a_crash():
     def rejecting_connect(url: str, headers: list[str]) -> FakeDeepgramSocket:
         raise RuntimeError("Handshake status 401")
@@ -275,6 +322,27 @@ def test_deepgram_request_shape_url_and_auth_header():
         "&encoding=linear16&sample_rate=16000&channels=1"
         "&interim_results=true"
     )
+    assert socket.headers == ["Authorization: Token dg-test-key"]
+
+
+def test_deepgram_stream_url_query_override_keeps_a_user_model_standing():
+    """A `DEEPGRAM_STT_URL` override that already carries its own query
+    string: the pinned parameters append with `&` (no second `?`), and the
+    user-supplied `model=` stands — no duplicate `model=` parameter."""
+    socket = FakeDeepgramSocket([])
+    transport = _deepgram_transport(
+        socket,
+        base_url="wss://api.deepgram.com/v1/listen?model=nova-2",
+    )
+
+    list(transport.transcribe(b"pcm"))
+
+    assert socket.url == (
+        "wss://api.deepgram.com/v1/listen?model=nova-2"
+        "&encoding=linear16&sample_rate=16000&channels=1"
+        "&interim_results=true"
+    )
+    assert socket.url.count("model=") == 1
     assert socket.headers == ["Authorization: Token dg-test-key"]
 
 

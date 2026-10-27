@@ -289,6 +289,12 @@ class GroqClassifierClient:
             "temperature": 0,
             "messages": [
                 {"role": "system", "content": _SYSTEM_PROMPT},
+                # Jev-parity, deliberate: the research doc's Q1 curl
+                # (docs/research/free-provider-options-2026-10-26.md)
+                # prefixed the task context — "EXECUTING: <task>\nUTTERANCE:
+                # …" — but no task-state seam exists yet to feed it honestly,
+                # so this client sends the utterance only. Revisit when a
+                # task-state seam exists; this is a decision, not an omission.
                 {"role": "user", "content": f"UTTERANCE: {transcript}"},
             ],
             "response_format": {
@@ -361,7 +367,18 @@ class GroqClassifierClient:
                     f"{type(payload).__name__}"
                 )
             # A 200 without a `choices` list is a vendor-side contract break;
-            # the OpenAI-compatible shape always carries it.
+            # the OpenAI-compatible shape always carries it. When `choices`
+            # exists but a member lacks the required shape that is a different
+            # break — say which, so a reader diffing the wire against this
+            # parser is not told `choices` was missing when it was there.
+            if "choices" in payload:
+                payload_choices = payload["choices"]
+                if isinstance(payload_choices, list):
+                    return "classifier response 'choices[0]' is malformed"
+                return (
+                    "classifier response 'choices' is not a list: "
+                    f"{type(payload_choices).__name__}"
+                )
             return "classifier response missing 'choices' list"
 
         if not parsed.choices:

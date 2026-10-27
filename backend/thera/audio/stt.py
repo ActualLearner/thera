@@ -118,8 +118,14 @@ DEEPGRAM_DEFAULT_BASE_URL = "wss://api.deepgram.com/v1/listen"
 DEEPGRAM_DEFAULT_MODEL = "nova-3"
 DEEPGRAM_CONSOLE_URL = "https://console.deepgram.com"
 
-#: Recv budget for a whole 3–8 s turn's frames. **Design target, not
-#: measured** (A5) — generous headroom over the endpointing targets.
+#: Per-socket-operation timeout, handed straight to
+#: `websocket.create_connection`: it bounds each operation — the handshake
+#: and every send/recv — NOT the whole turn (there is no total turn budget;
+#: a slow-drip server can recycle one turn's frames across that many
+#: windows). **Design target, not measured** (A5): generous headroom over
+#: the endpointing targets. The per-op bound is what prevents a frozen
+#: voice thread — a single hung recv raises (→ labelled turn failure)
+#: instead of blocking the app forever.
 DEEPGRAM_RECV_TIMEOUT_S = 10.0
 
 _FLUSH_FRAME = '{"type": "CloseStream"}'
@@ -186,19 +192,31 @@ class _ResultsChannel(msgspec.Struct, frozen=True):
 
 
 class _ServerMessage(msgspec.Struct, frozen=True):
-    """The pinned vendor wire shape — the single parsing authority (B2)."""
+    """The pinned vendor wire shape — the single parsing authority (B2).
+
+    `description` / `message` carry an `Error` frame's text (vendor docs
+    show both spellings); msgspec ignores every other vendor-added key.
+    """
 
     type: str = ""
     is_final: bool = False
     channel: _ResultsChannel | None = None
+    description: str = ""
+    message: str = ""
 
 
 def _parse_frame(raw: str) -> _ParsedFrame:
     """One server frame → how to consume it.
 
+    One server frame → how to consume it.
+
     Undecodable bytes degrade loudly (labelled `DeepgramSTTError`) — a stream
     whose frames are garbage is a dead transport, not silence to paper over.
-    Decodable results with an empty transcript claim nothing (A3).
+    Decodable results with an empty transcript claim nothing (A3). A vendor
+    `Error` frame is likewise a labelled turn failure carrying the frame's
+    own error text — never a silent skip. `Warning` frames stay SKIP (no
+    transcript, no turn-fatal claim).
+
     """
     try:
         message = msgspec.json.decode(raw, type=_ServerMessage)
@@ -209,6 +227,13 @@ def _parse_frame(raw: str) -> _ParsedFrame:
         ) from exc
     if message.type == "CloseStream":
         return _ParsedFrame(kind=_FrameKind.END)
+    if message.type == "Error":
+        detail = (
+            message.description
+            or message.message
+            or f"(no error text in {raw[:120]!r})"
+        )
+        raise DeepgramSTTError(f"deepgram sent an Error frame: {detail}")
     if message.type != "Results":
         # `Metadata` heartbeats and vendor-added frame types: no transcript
         # here, and no reason to fail the turn over them.
@@ -385,8 +410,11 @@ class DeepgramStreamingTransport:
 class StreamingSTT:
     """Thin facade over an STTTransport.
 
-    `transcribe(audio)` returns the committed transcript (last final event);
-    `stream(audio)` yields every event for callers that want partials.
+    `transcribe(audio)` returns the committed transcript — every final of
+    the turn, joined in wire order (a turn window can hold more than one
+    utterance; keeping only the last final silently drops speech);
+    `stream(audio)` yields every event for callers that want the wire's
+    partials too.
     """
 
     def __init__(self, transport: STTTransport, config: ParakeetConfig | DeepgramConfig | None = None) -> None:
@@ -418,10 +446,15 @@ class StreamingSTT:
         yield from self._transport.transcribe(audio)
 
     def transcribe(self, audio: bytes) -> str:
+        """The committed transcript: the turn's finals joined in wire order.
+
+        Two utterances inside one turn window are both real speech — keeping
+        only the last final would silently drop the first one.
+        """
         if self.config is not None and not self.config.api_key:
             raise STTNotConfiguredError(_STT_NOT_CONFIGURED)
-        final_text = ""
+        finals: list[str] = []
         for event in self.stream(audio):
             if event.final:
-                final_text = event.text
-        return final_text
+                finals.append(event.text)
+        return " ".join(finals)

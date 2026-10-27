@@ -292,6 +292,33 @@ def test_corrupt_or_empty_bodies_degrade(payload: Any) -> None:
     assert client.is_complete("open you") is False
 
 
+def test_choices_present_but_malformed_is_reasoned_apart_from_missing() -> None:
+    """A 200 whose `choices` exists but whose member lacks the required shape
+    is a different vendor break than a missing `choices` list — the labelled
+    reason says which (degrade-not-crash unchanged), so nobody debugs a
+    missing-list case that was actually a shape break."""
+    malformed_verdict = _client(
+        FakeResponse(200, {"choices": [{"message": {"content": 5}}]})
+    ).classify_interrupt_detailed("stop")
+    assert malformed_verdict.degraded is True
+    assert (
+        malformed_verdict.degraded_reason
+        == "classifier response 'choices[0]' is malformed"
+    )
+
+    not_a_list = _client(FakeResponse(200, {"choices": 3})).classify_interrupt_detailed(
+        "stop"
+    )
+    assert not_a_list.degraded is True
+    assert (
+        not_a_list.degraded_reason == "classifier response 'choices' is not a list: int"
+    )
+
+    missing = _client(FakeResponse(200, {})).classify_interrupt_detailed("stop")
+    assert missing.degraded is True
+    assert missing.degraded_reason == "classifier response missing 'choices' list"
+
+
 def test_unknown_action_degrades_with_the_labelled_reason() -> None:
     """Outside strict mode a malformed generator answer *can* say something
     not in the enum; claiming it would be inventing a label. The degrade is

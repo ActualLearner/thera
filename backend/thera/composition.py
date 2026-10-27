@@ -205,9 +205,14 @@ class HttpPost(Protocol):
 class Transcriber(Protocol):
     """The pipeline STT seam (ticket-01 shape: one blob → one transcript).
 
-    Production never injects it (the real sidecar keeps the honest stub
-    until the Parakeet wire protocol is confirmed); a test injects a canned
-    transcriber so the voice path can be driven end to end hermetically.
+    Real delegate (``None`` in :class:`ProviderSeams`): ``StreamingSTT
+    .from_env()`` selects the Deepgram streaming transport whenever
+    ``DEEPGRAM_API_KEY`` is set (ticket 22) — the committed final transcript
+    of the turn, not a partial; without that key, the honest
+    ``StubParakeetTransport`` stays selected (Nebius Parakeet is still
+    design intent until its wire protocol is confirmed). A test injects a
+    canned transcriber so the voice path can be driven end to end
+    hermetically.
     """
 
     def transcribe(self, audio: bytes) -> str: ...
@@ -559,6 +564,9 @@ def boot(
             api_key=classifier_api_key,
             http_client=seams.classifier_http,
         )
+        # Reinstated from the pre-ticket-23 sidecar boot script so the Jev
+        # branch is not silent next to the fallback/degraded notes.
+        _wire_error("classifier: live TYPESAFE key found")
     elif groq_key:
         classifier = GroqClassifierClient(
             api_key=groq_api_key,
@@ -640,8 +648,11 @@ def boot(
     )
 
     # 8b. Ticket 22 item 3: one honest note naming the transport the voice
-    # path actually got (the `_stderr`-note facade; never a fabricated health
-    # claim — an injected test seam is named as such).
+    # path actually got (the `_stderr`-note facade; never a fabricated
+    # health claim). An injected `stt` seam intentionally emits nothing
+    # here — the injected shape's "which transport" fact lives in the
+    # wiring check on `Composition` and the tests that inject it; only the
+    # production selection (`seams.stt is None`) needs the note.
     if seams.stt is None:
         deepgram = DeepgramConfig.from_env()
         parakeet = ParakeetConfig.from_env()
@@ -734,6 +745,10 @@ def stt_boot_note(
     (ticket 22 item 3). Pure function of the keys — tested with each env
     shape; the boot emits it verbatim via the `_wire_error` facade.
 
+    The deepgram line states the honest shape: partials travel the wire
+    transport, but nothing in the machine consumes a partial — the voice
+    turn acts on the committed final transcript.
+
     With no key at all, the line names BOTH missing legs — the same "both
     legs" fact the voice turn's own labelled stop carries (the stub /
     precheck message in `thera.audio.stt`), so the runbook's degradation row
@@ -742,7 +757,8 @@ def stt_boot_note(
     if deepgram_key:
         return (
             "stt: provider deepgram-streaming (model "
-            f"{deepgram_model}) — voice turns stream partials then finals"
+            f"{deepgram_model}) — partials stream over the wire; the voice "
+            "turn acts on the committed final"
         )
     if nebius_key:
         return (

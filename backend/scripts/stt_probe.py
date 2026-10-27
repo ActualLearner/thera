@@ -58,11 +58,13 @@ def _print_instructions() -> None:
     )
 
 
-def _capture_turn() -> tuple[bytes, int | None]:
+def _capture_turn() -> tuple[bytes, str | None, bool]:
     """One real endpointed mic turn via the production capture path.
 
-    Returns (audio, None) on a captured turn, or (b"", labelled reason) —
-    device/import trouble announces its own line here. Never fabricates an
+    Returns (audio, None, False) on a captured turn, or
+    (b"", reason, degraded) — `degraded` says which honest prefix main
+    prints exactly once (True → "degraded", False → "honest empty"); the
+    announce happens at main, never double-label. Never fabricates an
     utterance from silence or unclear frames (A3).
     """
     try:
@@ -76,31 +78,26 @@ def _capture_turn() -> tuple[bytes, int | None]:
         reader = SoundDeviceFrameReader(log=lambda line: print(f"[stt-probe] {line}"))
         flags = WebRtcVadFlags()
     except Exception as exc:
-        print(f"[stt-probe] degraded — capture setup failed: {type(exc).__name__}: {exc}")
+        print(f"[stt-probe] {type(exc).__name__}: {exc}")
         print(
             "[stt-probe] the mic capture path needs the [audio] extra: "
             "cd backend && pip install -e '.[audio]'"
         )
-        return b"", "capture setup failed (extra missing or import error)"
+        return b"", "capture setup failed (extra missing or import error)", True
     try:
         source = MicAudioSource(reader, flags)
         if not source.prime():
             if source.failure is not None:
                 cause = classify_capture_failure(source.failure)
-                print(
-                    f"[stt-probe] degraded — device trouble "
-                    f"({cause.value}): {source.failure}"
+                return (
+                    b"",
+                    f"device trouble ({cause.value}): {source.failure}",
+                    True,
                 )
-                return b"", f"device trouble ({cause.value}): {source.failure}"
-            print(
-                "[stt-probe] honest empty: no speech onset within the "
-                "utterance window — nothing dispatched"
-            )
-            return b"", "utterance window elapsed without speech onset"
+            return b"", "utterance window elapsed without speech onset", False
     except Exception as exc:
-        print(f"[stt-probe] degraded — capture failed: {exc}")
-        return b"", f"capture failed: {exc}"
-    return source.audio(), None
+        return b"", f"capture failed: {exc}", True
+    return source.audio(), None, False
 
 
 def _run_stream(stream_factory: Callable[[], Iterator[TranscriptEvent]]) -> int:
@@ -132,9 +129,17 @@ def main(
     stream_factory: Callable[[], Iterator[TranscriptEvent]] | None = None,
 ) -> int:
     """The probe. `stream_factory` is the hermetic seam: tests inject canned
-    events; production (None) wires the real selected transport per turn."""
+    events and every turn replays THAT factory; production (None) wires the
+    real selected transport with one fresh capture per turn — the parameter
+    is never reassigned, so a turn loop cannot silently re-transcribe
+    turn-1's audio."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--turns", type=int, default=1)
+    parser.add_argument(
+        "--turns",
+        type=int,
+        default=1,
+        help="mic turns to run in sequence; non-positive values are clamped to 1",
+    )
     args = parser.parse_args(argv)
 
     if not os.getenv(ENV_API_KEY):
@@ -142,15 +147,26 @@ def main(
         return 0
 
     stt = StreamingSTT.from_env()
-    for turn in range(max(1, args.turns)):
-        print(f"[stt-probe] turn {turn + 1}/{max(1, args.turns)} — speak now")
+    total = max(1, args.turns)
+    for turn in range(total):
+        print(f"[stt-probe] turn {turn + 1}/{total} — speak now")
+        turn_factory: Callable[[], Iterator[TranscriptEvent]]
         if stream_factory is None:
-            audio, reason = _capture_turn()
+            audio, reason, degraded = _capture_turn()
             if reason is not None:
-                print(f"[stt-probe] honest empty: {reason}")
+                prefix = "degraded" if degraded else "honest empty"
+                print(f"[stt-probe] {prefix}: {reason}")
                 return 1
-            stream_factory = lambda audio=audio: stt.stream(audio)  # noqa: E731 — turn-local closure
-        status = _run_stream(stream_factory)
+            # Turn-local closure: built from THIS turn's audio and used for
+            # exactly this turn. `stream_factory` (the injected seam /
+            # parameter) is never assigned, so turn ≥2 capture fresh audio
+            # instead of re-transcribing turn 1.
+
+            def turn_factory() -> Iterator[TranscriptEvent]:
+                return stt.stream(audio)
+        else:
+            turn_factory = stream_factory
+        status = _run_stream(turn_factory)
         if status != 0:
             return status
     return 0
