@@ -143,6 +143,51 @@ def test_boot_constructs_the_full_composition_from_a_settings_path(tmp_path):
     assert "transcript" in _chat_kinds(booted)
 
 
+def _stt_notes(stderr: str) -> list[str]:
+    """The boot's `stt:` note lines, prefix-stripped, one per `_compose`."""
+    return [
+        line.split("] ", 1)[1]
+        for line in stderr.splitlines()
+        if "stt: " in line
+    ]
+
+
+def test_boot_names_the_selected_stt_provider(tmp_path, monkeypatch, capsys):
+    """One honest note per env shape names the transport the voice path got
+    (ticket 22 item 3); a deepgram key selects the real streaming transport,
+    a Nebius-only env keeps the stub, and no key names BOTH missing legs."""
+    monkeypatch.delenv("NEBIUS_API_KEY", raising=False)
+    monkeypatch.delenv("DEEPGRAM_API_KEY", raising=False)
+
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "dg-key")
+    _compose(tmp_path)
+    notes = _stt_notes(capsys.readouterr().err)
+    assert notes == [
+        "stt: provider deepgram-streaming (model nova-3) — "
+        "voice turns stream partials then finals"
+    ]
+
+    monkeypatch.delenv("DEEPGRAM_API_KEY")
+    monkeypatch.setenv("NEBIUS_API_KEY", "neb-key")
+    _compose(tmp_path)
+    notes = _stt_notes(capsys.readouterr().err)
+    assert notes == [
+        "stt: parakeet-stub — NEBIUS_API_KEY is set but the Parakeet streaming "
+        "transport is unconfirmed in-repo (stub); voice turns stop with a "
+        "labelled error, the typed path is unaffected"
+    ]
+
+    monkeypatch.delenv("NEBIUS_API_KEY")
+    _compose(tmp_path)
+    notes = _stt_notes(capsys.readouterr().err)
+    assert notes == [
+        "stt: no streaming STT key — set DEEPGRAM_API_KEY "
+        "(https://console.deepgram.com, the shipped transport) or "
+        "NEBIUS_API_KEY (Parakeet, design intent); voice turns stop with the "
+        "labelled unconfigured reason, the typed path is unaffected"
+    ]
+
+
 def test_unknown_settings_file_means_conservative_defaults_seeded_on_first_save(
     tmp_path,
 ):
