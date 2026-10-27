@@ -24,6 +24,7 @@ pub fn run() {
             hud::toggle_hud,
             sidecar::sidecar_status,
             sidecar::cancel_goal,
+            sidecar::hud_invoke,
         ])
         .setup(|app| {
             // The HUD starts hidden; the tray is the sole entry point.

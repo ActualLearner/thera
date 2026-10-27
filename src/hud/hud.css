@@ -311,7 +311,61 @@ body {
 
 .hud__footer {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+  gap: 8px;
+}
+
+.hud__invoke {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* Typed-goal input (ticket 21): one send is one backend invoke, so it is
+   enabled only while the shell bridges a live sidecar — see input.js. */
+.hud__goal {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-elev);
+  color: var(--text);
+  font: inherit;
+}
+
+.hud__goal::placeholder {
+  color: var(--text-faint);
+}
+
+.hud__send {
+  flex: none;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-elev);
+  color: var(--text-dim);
+  font: inherit;
+  cursor: pointer;
+}
+
+.hud__goal:focus {
+  outline: none;
+  border-color: var(--tone);
+}
+
+.hud__goal[disabled],
+.hud__send[disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.hud__send:not([disabled]):hover {
+  color: var(--text);
+  border-color: var(--tone);
 }
 
 .hud__action {
