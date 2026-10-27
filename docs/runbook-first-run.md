@@ -52,13 +52,15 @@ keys in the shell that launches the app, or prefix the launch command.
 | Key                | Feeds | Absent → what you see |
 |--------------------|-------|------------------------|
 | `NEBIUS_API_KEY`   | Tier-1/2 planning (Nebius Token Factory) | Every typed goal ends `stopped` with `NEBIUS_API_KEY is not set; cannot call Nebius Token Factory` — never a fabricated plan [code-verified] |
-| `TYPESAFE_API_KEY` | interrupt/completeness classifier (TypeSafe) — **waitlist fallback is running without it** | `classifier: DEGRADED — no TYPESAFE_API_KEY; interrupt labels agree with the VAD floor (accelerator-only), no fabricated confidence` at boot [code-verified] |
+| `TYPESAFE_API_KEY` | interrupt/completeness classifier — the calibrated *primary* (Jev/TypeSafe; early-access waitlist) | With `GROQ_API_KEY` set, ticket-23 selection promotes that fallback leg (see next row); with *neither* key: `classifier: DEGRADED — no TYPESAFE_API_KEY; interrupt labels agree with the VAD floor (accelerator-only), no fabricated confidence` at boot [code-verified] |
+| `GROQ_API_KEY`     | the free fallback classifier leg (Groq, `openai/gpt-oss-20b`, one strict-schema POST for both verdicts) — the *actual* interrupt/completeness labels while the TypeSafe waitlist stays closed | Without it (and without a TypeSafe key) the same `classifier: DEGRADED — no TYPESAFE_API_KEY; …` floor line prints [byte-identical, code-verified]. With it, one boot line names the leg openly: `classifier: Groq fallback — no TYPESAFE_API_KEY; the free Groq leg is active (openai/gpt-oss-20b); interrupt labels agree with the VAD floor on degradation (accelerator-only); confidence is uncalibrated and latency unverified until probed` [code-verified]. Its confidence is *uncalibrated* (generator self-report — none is claimed); measure the leg once the key exists: `GROQ_API_KEY=… backend/.venv/bin/python backend/scripts/classifier_probe.py --provider groq` |
 | `DEEPGRAM_API_KEY` | real streaming STT (Deepgram, ticket 22): mic voice turns stream partials then finals — key from console.deepgram.com (free, no card, credit does not expire) | Boot note `stt: no streaming STT key — set DEEPGRAM_API_KEY … or NEBIUS_API_KEY`; a voice turn ends `stopped` with the labelled reason naming both missing legs — never a fabricated transcript [code-verified] |
 
 Optional overrides (all env, all optional): `NEBIUS_BASE_URL`,
 `NEBIUS_TIER1_MODEL`, `NEBIUS_STT_MODEL`, `DEEPGRAM_STT_MODEL` (default
 `nova-3`), `DEEPGRAM_STT_URL` (default
 `wss://api.deepgram.com/v1/listen`), `TYPESAFE_MODEL`, `TYPESAFE_URL`,
+`GROQ_CLASSIFIER_MODEL`, `GROQ_CLASSIFIER_URL`,
 `THERA_SETTINGS_PATH` (settings file location).
 
 > Note for step 6 of the checklist: with no `NEBIUS_API_KEY` you can still

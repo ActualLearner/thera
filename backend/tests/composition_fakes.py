@@ -89,6 +89,22 @@ def classifier_label_reply(choice: str) -> dict:
     }
 
 
+def groq_verdict_reply(action: str, complete: bool) -> dict:
+    """A Groq OpenAI-compatible chat completion whose content is the strict
+    ``thera_verdict`` JSON — the exact research-dot-curl response shape the
+    Groq client consumes (research doc, verified 2026-10-26)."""
+    return {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": json.dumps({"action": action, "complete": complete}),
+                }
+            }
+        ]
+    }
+
+
 # ---------------------------------------------------------------------------
 # Controller runner fake (Runner-compatible, with the ticket-10 kill seam)
 # ---------------------------------------------------------------------------
