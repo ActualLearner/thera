@@ -3,8 +3,10 @@
 ``boot()`` is the production constructor every milestone-1 seam listed as
 pending: typed settings (seeded on first save), the PC profile rebuilt at
 boot (ADR-0002), the ``episodes.db`` Long-Term Store, ``memory_search``
-handed to the Tier-1 planner, the real provider clients (no key → the honest
-degraded Jev client that agrees with the VAD floor), the Pipeline composed
+handed to the Tier-1 planner, the real provider clients — the classifier
+leg selected keyless-first (TypeSafe key → Jev; else ``GROQ_API_KEY`` → the
+free Groq fallback, ticket 23/ADR-0007 addendum; else the honest degraded
+Jev client that agrees with the VAD floor) —, the Pipeline composed
 with the chat relay, the transcript-level barge-in controller, the deferred
 queue, and the ``AbortToken`` wired to the real
 ``LinuxController.kill_current_step`` kill path. Ticket-16 warm/X11 are built
@@ -38,6 +40,7 @@ Vision Gate / Tier-2 escalation loop (milestone-2).
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 from dataclasses import dataclass
@@ -63,9 +66,16 @@ from thera.audio.capture import (
     start_mic_capture,
 )
 from thera.audio.endpointing import EndpointingController
-from thera.audio.stt import StreamingSTT
+from thera.audio.stt import DEEPGRAM_CONSOLE_URL, DeepgramConfig, ParakeetConfig, StreamingSTT
 from thera.chatlog import AnyChatRecord, ChatLog, ChatRecord, chat_frame
-from thera.classifier.jev_client import JevClassifierClient
+from thera.classifier.groq_client import (
+    ENV_API_KEY as GROQ_API_KEY_ENV,
+    GroqClassifierClient,
+)
+from thera.classifier.jev_client import (
+    ENV_API_KEY as TYPESAFE_API_KEY_ENV,
+    JevClassifierClient,
+)
 from thera.contracts import GroundingResolver, HudEvent
 from thera.execution.abort import AbortToken
 from thera.execution.executor import Executor
@@ -195,9 +205,14 @@ class HttpPost(Protocol):
 class Transcriber(Protocol):
     """The pipeline STT seam (ticket-01 shape: one blob → one transcript).
 
-    Production never injects it (the real sidecar keeps the honest stub
-    until the Parakeet wire protocol is confirmed); a test injects a canned
-    transcriber so the voice path can be driven end to end hermetically.
+    Real delegate (``None`` in :class:`ProviderSeams`): ``StreamingSTT
+    .from_env()`` selects the Deepgram streaming transport whenever
+    ``DEEPGRAM_API_KEY`` is set (ticket 22) — the committed final transcript
+    of the turn, not a partial; without that key, the honest
+    ``StubParakeetTransport`` stays selected (Nebius Parakeet is still
+    design intent until its wire protocol is confirmed). A test injects a
+    canned transcriber so the voice path can be driven end to end
+    hermetically.
     """
 
     def transcribe(self, audio: bytes) -> str: ...
@@ -226,8 +241,9 @@ class ProviderSeams:
       ``no_grounding`` on ``gui_click``); a caller may inject one without
       boot gaining its real builder.
     - ``stt``: the voice-path STT seam. ``None`` keeps the production
-      ``StreamingSTT.from_env()`` (the honest stub — the Parakeet wire
-      protocol is unconfirmed in-repo).
+      ``StreamingSTT.from_env()`` selection: ``DEEPGRAM_API_KEY`` → the real
+      Deepgram streaming transport (ticket 22); otherwise the honest
+      Parakeet stub, unchanged from before ticket 22.
     - ``frame_reader`` / ``speech_flags``: the ticket-19 capture seams.
       ``None`` keeps the real device defaults (``sounddevice`` capture,
       ``webrtcvad`` flags; only when the ``voice_capture`` settings flag is
@@ -257,7 +273,10 @@ class Composition:
     """Everything ``boot`` built, addressable for wiring checks and tests."""
 
     settings: SettingsStore
-    classifier: JevClassifierClient
+    #: The classifier leg boot selected (ticket 23): the Jev client when a
+    #: TypeSafe key resolves, the Groq fallback when only `GROQ_API_KEY`
+    #: exists, or the degraded floor-agreeing Jev client with no key.
+    classifier: JevClassifierClient | GroqClassifierClient
     endpointing: EndpointingController
     memory: MemorySearchService
     episode_store: EpisodeStore
@@ -452,6 +471,7 @@ def boot(
     episodes_path: Path | None = None,
     profile_path: Path | None = None,
     classifier_api_key: str | None = None,
+    groq_api_key: str | None = None,
     tier1_api_key: str | None = None,
     seams: ProviderSeams | None = None,
 ) -> Composition:
@@ -468,9 +488,11 @@ def boot(
             ``~/.thera/pc_profile.json``. Used by both the boot rebuild and
             the settings ``rescan_pc`` action.
         classifier_api_key: TypeSafe key; ``None`` → ``TYPESAFE_API_KEY``.
-            An explicitly empty string is the documented no-key boot: every
-            classifier call degrades to the labelled safe default and agrees
-            with the VAD floor.
+            An explicitly empty string is the documented no-key boot: the
+            degraded floor-agreeing client only — no fallback leg is
+            consulted (safety net, ticket 23).
+        groq_api_key: Groq fallback key (ticket 23); ``None`` →
+            ``GROQ_API_KEY``. Consulted only when no TypeSafe key resolves.
         tier1_api_key: Nebius key; ``None`` → ``NEBIUS_API_KEY``. An empty
             key is not a boot failure — planning fails honestly per turn
             (STOPPED + verdict record), never crashing the app.
@@ -515,13 +537,60 @@ def boot(
         ),
     )
 
-    # 4. The classifier client. No key → the existing honest degraded client
-    # (labelled safe defaults; accelerator only, VAD floor still governs),
-    # never a crash and never a fabricated answer.
-    classifier = JevClassifierClient(
-        api_key=classifier_api_key,
-        http_client=seams.classifier_http,
+    # 4. The classifier leg (ticket 23, ADR-0007 addendum 2026-10-26).
+    # Selection order, keyless-first honesty preserved:
+    #   * a TypeSafe key → Jev (unchanged; the calibration win stays),
+    #   * else a GROQ_API_KEY → the free Groq fallback
+    #     (`openai/gpt-oss-20b`, one strict-schema POST for both verdicts),
+    #   * else today's floor-agreeing degraded Jev client, byte-identical
+    #     behaviour and boot note (the no-key demo safety net).
+    # An explicitly empty ``classifier_api_key`` pins the floor and skips the
+    # fallback leg on purpose, so the safety net stays invocable regardless
+    # of what the machine environment carries.
+    typesafe_key = (
+        classifier_api_key
+        if classifier_api_key is not None
+        else os.environ.get(TYPESAFE_API_KEY_ENV, "")
     )
+    if classifier_api_key == "":
+        groq_key = ""  # explicit no-key boot: the floor only, no fallback leg
+    elif groq_api_key is not None:
+        groq_key = groq_api_key
+    else:
+        groq_key = os.environ.get(GROQ_API_KEY_ENV, "")
+    classifier: JevClassifierClient | GroqClassifierClient
+    if typesafe_key:
+        classifier = JevClassifierClient(
+            api_key=classifier_api_key,
+            http_client=seams.classifier_http,
+        )
+        # Reinstated from the pre-ticket-23 sidecar boot script so the Jev
+        # branch is not silent next to the fallback/degraded notes.
+        _wire_error("classifier: live TYPESAFE key found")
+    elif groq_key:
+        classifier = GroqClassifierClient(
+            api_key=groq_api_key,
+            http_client=seams.classifier_http,
+        )
+        _wire_error(
+            "classifier: Groq fallback — no TYPESAFE_API_KEY; the free Groq "
+            f"leg is active ({classifier.model}); interrupt labels agree "
+            "with the VAD floor on degradation (accelerator-only); "
+            "confidence is uncalibrated and latency unverified until probed"
+        )
+    else:
+        # No hosted leg: the honest degraded client (labelled safe defaults;
+        # accelerator only, VAD floor still governs), never a crash and never
+        # a fabricated answer.
+        classifier = JevClassifierClient(
+            api_key=classifier_api_key,
+            http_client=seams.classifier_http,
+        )
+        _wire_error(
+            "classifier: DEGRADED — no TYPESAFE_API_KEY; interrupt labels "
+            "agree with the VAD floor (accelerator-only), no fabricated "
+            "confidence"
+        )
     endpointing = EndpointingController(classifier)
 
     # 5. Ticket-16 services, strictly behind their flags (default off).
@@ -577,6 +646,23 @@ def boot(
         chat=chat,
         deferred_queue=queue,
     )
+
+    # 8b. Ticket 22 item 3: one honest note naming the transport the voice
+    # path actually got (the `_stderr`-note facade; never a fabricated
+    # health claim). An injected `stt` seam intentionally emits nothing
+    # here — the injected shape's "which transport" fact lives in the
+    # wiring check on `Composition` and the tests that inject it; only the
+    # production selection (`seams.stt is None`) needs the note.
+    if seams.stt is None:
+        deepgram = DeepgramConfig.from_env()
+        parakeet = ParakeetConfig.from_env()
+        _wire_error(
+            stt_boot_note(
+                deepgram_key=deepgram.api_key,
+                nebius_key=parakeet.api_key,
+                deepgram_model=deepgram.model,
+            )
+        )
 
     app = CompositionApp(
         pipeline=pipeline, barge_in=barge_in, queue=queue, spawn_thread=seams.spawn_thread
@@ -647,6 +733,45 @@ def _default_profile_builder() -> PcProfile:
     from thera.memory.pc_profile import build_default_pc_profile
 
     return build_default_pc_profile()
+
+
+def stt_boot_note(
+    *,
+    deepgram_key: str,
+    nebius_key: str,
+    deepgram_model: str,
+) -> str:
+    """One honest note line naming the selected streaming STT transport
+    (ticket 22 item 3). Pure function of the keys — tested with each env
+    shape; the boot emits it verbatim via the `_wire_error` facade.
+
+    The deepgram line states the honest shape: partials travel the wire
+    transport, but nothing in the machine consumes a partial — the voice
+    turn acts on the committed final transcript.
+
+    With no key at all, the line names BOTH missing legs — the same "both
+    legs" fact the voice turn's own labelled stop carries (the stub /
+    precheck message in `thera.audio.stt`), so the runbook's degradation row
+    is code-verified, not aspirational.
+    """
+    if deepgram_key:
+        return (
+            "stt: provider deepgram-streaming (model "
+            f"{deepgram_model}) — partials stream over the wire; the voice "
+            "turn acts on the committed final"
+        )
+    if nebius_key:
+        return (
+            "stt: parakeet-stub — NEBIUS_API_KEY is set but the Parakeet "
+            "streaming transport is unconfirmed in-repo (stub); voice turns "
+            "stop with a labelled error, the typed path is unaffected"
+        )
+    return (
+        "stt: no streaming STT key — set DEEPGRAM_API_KEY "
+        f"({DEEPGRAM_CONSOLE_URL}, the shipped transport) or NEBIUS_API_KEY "
+        "(Parakeet, design intent); voice turns stop with the labelled "
+        "unconfigured reason, the typed path is unaffected"
+    )
 
 
 def _wire_error(message: str) -> None:

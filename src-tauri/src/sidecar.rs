@@ -441,6 +441,37 @@ pub(crate) fn death_plan(uptime: Duration, consecutive_failures: u32) -> DeathPl
     }
 }
 
+/// Whether one typed goal may leave the HUD's input row (ticket 21).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InvokeDecision {
+    /// A live sidecar owns stdin: forward the goal.
+    Send,
+    /// No [`Supervisor`] is installed: reject; the goal was NOT sent.
+    RejectNoSupervisor,
+    /// A [`Supervisor`] is installed but its sidecar is not live: reject;
+    /// the goal was NOT sent.
+    RejectNotRunning,
+}
+
+/// Pure seam deciding whether `hud_invoke` may forward one typed goal.
+///
+/// Inputs: whether a supervisor is installed at all (the shell's readiness
+/// to even own a backend) and whether its sidecar is currently running (the
+/// stdin pipe the goal must travel through). Decision: send only when both
+/// hold; anything less is an honest, distinct rejection at the shell
+/// boundary. Why: the invoke is fire-and-forget toward the backend, so a
+/// missing or dead stdin pipe must surface as "goal not sent" to the
+/// caller — never a silent drop, never an invented frame (A3).
+pub(crate) fn invoke_guard(has_supervisor: bool, sidecar_running: bool) -> InvokeDecision {
+    if !has_supervisor {
+        InvokeDecision::RejectNoSupervisor
+    } else if !sidecar_running {
+        InvokeDecision::RejectNotRunning
+    } else {
+        InvokeDecision::Send
+    }
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -471,6 +502,33 @@ pub fn cancel_goal(app: AppHandle, goal_id: String) {
     }
 }
 
+/// Tauri command: forward one typed goal from the HUD input row (ticket 21)
+/// to the Agent Backend's stdin as `{"type":"invoke","goal":"…"}`. Fire-
+/// and-forget toward the backend like [`cancel_goal`], but the guard is
+/// checked first ([`invoke_guard`], the pure seam under this command): a
+/// missing supervisor or a dead sidecar is an *honest error back to the
+/// caller* — the goal was NOT sent, and no frame is invented here (A3).
+/// The next backend frame remains the source of truth for what actually
+/// happened.
+#[tauri::command]
+pub fn hud_invoke(app: AppHandle, goal: String) -> Result<(), String> {
+    let sup = app.try_state::<Supervisor>();
+    let decision = invoke_guard(sup.is_some(), sup.as_ref().is_some_and(|s| s.status().running));
+    match decision {
+        InvokeDecision::Send => {
+            sup.expect("Send implies a supervisor")
+                .send_command(&BackendCommand::Invoke { goal });
+            Ok(())
+        }
+        InvokeDecision::RejectNoSupervisor => {
+            Err("no Agent Backend supervisor: goal not sent".into())
+        }
+        InvokeDecision::RejectNotRunning => {
+            Err("Agent Backend is not running: goal not sent".into())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -498,6 +556,29 @@ mod tests {
         assert_eq!(termination_action(0, 1), TerminationAction::StaleIgnore);
         // Defensive: a report from the future is not actionable either.
         assert_eq!(termination_action(4, 3), TerminationAction::StaleIgnore);
+    }
+
+    #[test]
+    fn the_invoke_guard_sends_only_with_a_live_sidecar() {
+        // Ticket 21: the typed goal may leave the HUD only through a live
+        // stdin pipe. Without a supervisor at all the shell cannot even try
+        // (RejectNoSupervisor); with one whose sidecar is down the pipe does
+        // not exist (RejectNotRunning); only both holding sends.
+        assert_eq!(
+            invoke_guard(false, true),
+            InvokeDecision::RejectNoSupervisor,
+            "no supervisor: the goal cannot be sent, whatever the sidecar says"
+        );
+        assert_eq!(
+            invoke_guard(true, false),
+            InvokeDecision::RejectNotRunning,
+            "supervisor present but the sidecar is dead: no stdin pipe"
+        );
+        assert_eq!(
+            invoke_guard(true, true),
+            InvokeDecision::Send,
+            "live sidecar: proceed to send"
+        );
     }
 
     #[test]

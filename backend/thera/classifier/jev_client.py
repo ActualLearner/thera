@@ -16,6 +16,11 @@ question ids we send. The wrapper key is **`answers`**, and a `noul` answer
 carries only `{type, noul}` (no per-answer confidence; choice answers carry
 `choice`, `probabilities`, `confidence`).
 
+The typed verdict types and the answer-map parsing now live in
+`thera.classifier.verdicts` — shared verbatim with the Groq fallback client
+(ticket 23), so both clients emit the identical typed output the pipeline
+consumes and degrade with the same pinned reasons.
+
 HONESTY NOTE: real-target p50/p99 are **unverified until a real
 TYPESAFE_API_KEY is used** — the vendor claims 70-500ms typical and a
 third-party voice-agent benchmark saw ~150ms, but nothing here has been
@@ -39,7 +44,6 @@ network and latency math is deterministic.
 from __future__ import annotations
 
 import logging
-import math
 import os
 import time
 from dataclasses import dataclass
@@ -47,6 +51,16 @@ from typing import Any, Callable, Mapping, Protocol
 
 import msgspec
 
+from thera.classifier.verdicts import (
+    COMPLETE_QUESTION,
+    DEFAULT_COMPLETENESS_THRESHOLD,
+    INTERRUPT_QUESTION,
+    CompletenessVerdict,
+    InterruptVerdict,
+    parse_completeness_answer,
+    parse_interrupt_answer,
+    require_shared_client_options,
+)
 from thera.contracts import InterruptLabel
 from thera.latency import emit_latency
 
@@ -74,56 +88,6 @@ DEFAULT_TYPESAFE_MODEL = "jev-latest"
 ENV_API_KEY = "TYPESAFE_API_KEY"
 ENV_MODEL = "TYPESAFE_MODEL"
 ENV_URL = "TYPESAFE_URL"
-
-#: Question ids we name in the request; answers come back under these keys.
-INTERRUPT_QUESTION = "interrupt"
-COMPLETE_QUESTION = "complete"
-
-#: Minimum `noul` probability before `is_complete` reports True. Chosen high
-#: on purpose: a premature "complete" ends the user's turn mid-thought, which
-#: is a worse failure than never accelerating (the VAD floor always fires
-#: eventually). 0.8 says "report complete only when the model is clearly
-#: sure"; the exact constant is provisional until p50/p99 + threshold
-#: behaviour are measured with a real key (probe script).
-DEFAULT_COMPLETENESS_THRESHOLD = 0.8
-
-
-@dataclass(frozen=True)
-class InterruptVerdict:
-    """Raw answer behind `classify_interrupt`, for tickets 09/10 and the probe.
-
-    `label` is the degraded-safe `IGNORE` whenever `degraded_reason` is set.
-    """
-
-    label: InterruptLabel
-    latency_ms: float = 0.0
-    choice: str | None = None
-    probabilities: Mapping[str, float] | None = None
-    confidence: float | None = None
-    degraded_reason: str | None = None
-
-    @property
-    def degraded(self) -> bool:
-        return self.degraded_reason is not None
-
-
-@dataclass(frozen=True)
-class CompletenessVerdict:
-    """Raw answer behind `is_complete`, for the ticket-09 seam and the probe.
-
-    `complete` is the thresholded bool the frozen contract wants; `probability`
-    is the raw `noul` value so callers can apply their own (tuned) threshold.
-    """
-
-    complete: bool
-    latency_ms: float = 0.0
-    probability: float | None = None
-    threshold: float = DEFAULT_COMPLETENESS_THRESHOLD
-    degraded_reason: str | None = None
-
-    @property
-    def degraded(self) -> bool:
-        return self.degraded_reason is not None
 
 
 class _TypesafeResponse(msgspec.Struct, frozen=True):
@@ -168,24 +132,7 @@ class JevClassifierClient:
         clock: Callable[[], float] = time.perf_counter,
     ) -> None:
         # -- Constructor misuse is the one fail-loud path (ValueError) -------
-        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool):
-            raise ValueError(f"timeout must be a number, got {type(timeout).__name__}")
-        if timeout <= 0:
-            raise ValueError(f"timeout must be > 0, got {timeout!r}")
-        if not isinstance(completeness_threshold, (int, float)) or isinstance(
-            completeness_threshold, bool
-        ):
-            raise ValueError(
-                "completeness_threshold must be a number, "
-                f"got {type(completeness_threshold).__name__}"
-            )
-        if not 0.0 <= completeness_threshold <= 1.0:
-            raise ValueError(
-                f"completeness_threshold must be within [0, 1], "
-                f"got {completeness_threshold!r}"
-            )
-        if api_key is not None and not isinstance(api_key, str):
-            raise ValueError(f"api_key must be a string, got {type(api_key).__name__}")
+        require_shared_client_options(timeout, completeness_threshold, api_key)
 
         self.api_key = api_key if api_key is not None else os.getenv(ENV_API_KEY, "")
         self.url = (
@@ -222,7 +169,7 @@ class JevClassifierClient:
     def classify_interrupt_detailed(self, transcript: str) -> InterruptVerdict:
         """Same call as `classify_interrupt`, plus the raw answer fields."""
         answers = self._evaluate(transcript, (INTERRUPT_QUESTION,))
-        verdict = self._parse_interrupt(
+        verdict = parse_interrupt_answer(
             answers.get(INTERRUPT_QUESTION), answers.reason, answers.latency_ms
         )
         emit_latency(
@@ -234,8 +181,11 @@ class JevClassifierClient:
     def completeness_detailed(self, partial_transcript: str) -> CompletenessVerdict:
         """Same call as `is_complete`, plus the raw `noul` probability."""
         answers = self._evaluate(partial_transcript, (COMPLETE_QUESTION,))
-        verdict = self._parse_completeness(
-            answers.get(COMPLETE_QUESTION), answers.reason, answers.latency_ms
+        verdict = parse_completeness_answer(
+            answers.get(COMPLETE_QUESTION),
+            answers.reason,
+            answers.latency_ms,
+            self.completeness_threshold,
         )
         emit_latency(
             "classifier_complete", ms=verdict.latency_ms,
@@ -413,101 +363,3 @@ class JevClassifierClient:
             return "classifier response missing 'answers' map"
         return parsed.answers
 
-    def _parse_interrupt(
-        self, answer: Any, evaluation_reason: str | None, latency_ms: float
-    ) -> InterruptVerdict:
-        if evaluation_reason is not None:
-            return InterruptVerdict(
-                label=InterruptLabel.IGNORE,
-                latency_ms=latency_ms,
-                degraded_reason=evaluation_reason,
-            )
-        # Corrupt or absent answer for this question → claim nothing: IGNORE.
-        if not isinstance(answer, dict):
-            reason = f"answer for '{INTERRUPT_QUESTION}' missing or not an object"
-            self._warn(reason)
-            return InterruptVerdict(
-                InterruptLabel.IGNORE, latency_ms, degraded_reason=reason
-            )
-
-        if answer.get("type") != "choice":
-            reason = (
-                f"answer for '{INTERRUPT_QUESTION}' has unexpected type "
-                f"{answer.get('type')!r}"
-            )
-            self._warn(reason)
-            return InterruptVerdict(
-                InterruptLabel.IGNORE, latency_ms, degraded_reason=reason
-            )
-
-        choice = answer.get("choice")
-        if not isinstance(choice, str) or choice not in {label.value for label in InterruptLabel}:
-            reason = f"unknown interrupt choice {choice!r}"
-            self._warn(reason)
-            return InterruptVerdict(
-                InterruptLabel.IGNORE, latency_ms, degraded_reason=reason
-            )
-
-        probabilities = answer.get("probabilities")
-        confidence = answer.get("confidence")
-        if not isinstance(confidence, (int, float)) or isinstance(confidence, bool):
-            confidence = None
-        if not isinstance(probabilities, dict):
-            probabilities = None
-        return InterruptVerdict(
-            label=InterruptLabel(choice),
-            latency_ms=latency_ms,
-            choice=choice,
-            probabilities=probabilities,
-            confidence=confidence,
-        )
-
-    def _parse_completeness(
-        self, answer: Any, evaluation_reason: str | None, latency_ms: float
-    ) -> CompletenessVerdict:
-        if evaluation_reason is not None:
-            return CompletenessVerdict(
-                complete=False,
-                latency_ms=latency_ms,
-                degraded_reason=evaluation_reason,
-            )
-        if not isinstance(answer, dict):
-            reason = f"answer for '{COMPLETE_QUESTION}' missing or not an object"
-            self._warn(reason)
-            return CompletenessVerdict(
-                False, latency_ms=latency_ms, degraded_reason=reason
-            )
-
-        if answer.get("type") != "noul":
-            reason = (
-                f"answer for '{COMPLETE_QUESTION}' has unexpected type "
-                f"{answer.get('type')!r}"
-            )
-            self._warn(reason)
-            return CompletenessVerdict(
-                False, latency_ms=latency_ms, degraded_reason=reason
-            )
-
-        noul = answer.get("noul")
-        if (
-            not isinstance(noul, (int, float))
-            or isinstance(noul, bool)
-            or not math.isfinite(noul)
-            or not 0.0 <= noul <= 1.0
-        ):
-            reason = f"answer for '{COMPLETE_QUESTION}' has invalid noul {noul!r}"
-            self._warn(reason)
-            return CompletenessVerdict(
-                False, latency_ms=latency_ms, degraded_reason=reason
-            )
-
-        return CompletenessVerdict(
-            complete=float(noul) >= self.completeness_threshold,
-            latency_ms=latency_ms,
-            probability=float(noul),
-            threshold=self.completeness_threshold,
-        )
-
-    @staticmethod
-    def _warn(reason: str) -> None:
-        logger.warning("classifier degraded: %s", reason)

@@ -15,12 +15,13 @@ it (this is the same stdin/stdout surface the shell already speaks):
               (transcript-level barge-in, as ticket 10 shipped it).
 
 The machine seams (provider HTTP, controller runner, profile scan, X11, warm)
-are the real defaults here — this file injects nothing. A missing
-``TYPESAFE_API_KEY`` boots the honest degraded classifier (agrees-with-floor),
-never a crash; a missing ``NEBIUS_API_KEY`` makes plans fail honestly per turn.
-Voice capture (ticket 19) starts only behind the ``voice_capture`` settings
-flag with the ``[audio]`` extra importable; any of its failures degrade with
-one honest stderr line and the typed path stays fully functional.
+are the real defaults here — this file injects nothing. The classifier-leg
+boot note (live TypeSafe key / Groq fallback / no-key degraded floor) comes
+from `boot` itself (ticket 23); a missing ``NEBIUS_API_KEY`` makes plans fail
+honestly per turn. Voice capture (ticket 19) starts only behind the
+``voice_capture`` settings flag with the ``[audio]`` extra importable; any of
+its failures degrade with one honest stderr line and the typed path stays
+fully functional.
 
 Run:  python3 backend/scripts/thera_backend.py [--settings PATH] [--goal TEXT]
 """
@@ -91,14 +92,9 @@ def main(argv: list[str] | None = None) -> int:
 
     composed = boot(settings_path=args.settings)
 
-    # Honest boot notes (no fabricated health): key state + own-machine risk flags.
-    if composed.classifier.api_key:
-        _stderr("classifier: live TYPESAFE key found")
-    else:
-        _stderr(
-            "classifier: DEGRADED — no TYPESAFE_API_KEY; interrupt labels "
-            "agree with the VAD floor (accelerator-only), no fabricated confidence"
-        )
+    # Honest boot notes (no fabricated health): the classifier-leg note
+    # (live key / Groq fallback / degraded floor) is emitted by `boot`
+    # itself, which knows which leg it selected (ticket 23).
     if not composed.planner.api_key:
         _stderr(
             "tier-1: no NEBIUS_API_KEY; typed goals fail honestly per turn "

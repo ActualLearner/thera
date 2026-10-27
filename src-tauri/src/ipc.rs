@@ -50,6 +50,11 @@ pub struct HudEvent {
 pub enum BackendCommand {
     /// Cancel one queued goal (HUD "cancel" button on the Deferred Queue).
     CancelGoal { goal_id: String },
+    /// One typed goal from the HUD input row (ticket 21). Dispatched by the
+    /// backend like a spoken goal (composition.py `invoke`, ticket 19). The
+    /// HUD trims and refuses blank goals; a blank that slips through
+    /// degrades honestly in `parse_sidecar_command`, never here.
+    Invoke { goal: String },
 }
 
 /// The other side of [`HudEvent`]: goals currently sitting in the Deferred
@@ -309,6 +314,20 @@ mod tests {
         let back: BackendCommand = serde_json::from_str(&json).unwrap();
         assert_eq!(back, cmd);
         assert!(serde_json::from_str::<BackendCommand>("{\"type\":\"delete_everything\"}").is_err());
+    }
+
+    #[test]
+    fn an_invoke_command_serializes_to_the_backend_stdin_shape() {
+        // Mirrors parse_sidecar_command's `invoke` case (ticket 19):
+        // backend/thera/queue/deferred.py dispatches the runtime typed goal
+        // from exactly `{"type":"invoke","goal":"…"}`.
+        let cmd = BackendCommand::Invoke {
+            goal: "open Spotify after this".into(),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert_eq!(json, "{\"type\":\"invoke\",\"goal\":\"open Spotify after this\"}");
+        let back: BackendCommand = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, cmd);
     }
 
     #[test]

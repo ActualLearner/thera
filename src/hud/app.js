@@ -8,8 +8,9 @@
  *   - demo mode: `?demo=1` (or `?demo=<speed>`) replays the canned script in
  *     demo.js, so the HUD is verifiable by just opening index.html in a browser.
  *
- * All state lives in reduce.js (HUD view), queue.js (Deferred Queue), and
- * chat.js (chat/audit records); this file only turns that state into DOM.
+ * All state lives in reduce.js (HUD view), queue.js (Deferred Queue),
+ * chat.js (chat/audit records), and input.js (the typed-goal input row);
+ * this file only turns that state into DOM.
  */
 
 import {
@@ -21,6 +22,7 @@ import {
 import { emptyQueue, cancelGoal, snapshot as snapshotQueue } from './queue.js';
 import { appendRecord, initialChat, recordLine } from './chat.js';
 import { latestVision, renderVision } from './vision.js';
+import { initialInput, reduceInput, canSend, normalizeGoal } from './input.js';
 import { replayDemo } from './demo.js';
 
 /** Names emitted from Rust via `app.emit(...)`; see src-tauri/src/ipc.rs. */
@@ -42,6 +44,8 @@ function dom() {
     queue: document.getElementById('queue'),
     queueEmpty: document.getElementById('queue-empty'),
     demo: /** @type {HTMLButtonElement} */ (document.getElementById('demo-toggle')),
+    goal: /** @type {HTMLInputElement} */ (document.getElementById('goal-input')),
+    send: /** @type {HTMLButtonElement} */ (document.getElementById('goal-send')),
   };
 }
 
@@ -53,6 +57,9 @@ let deferredQueue = emptyQueue();
 
 /** The chat / audit record stream, oldest first (see chat.js). */
 let chat = initialChat();
+
+/** The typed-goal input row (see input.js). */
+let inputRow = initialInput();
 
 /**
  * Render the whole view — cheap enough for a tray HUD, and avoids subtle
@@ -81,6 +88,12 @@ function render() {
 
   el.queue.replaceChildren(...deferredQueue.goals.map((g) => queueRow(g)));
   el.queueEmpty.hidden = deferredQueue.goals.length > 0;
+
+  // The typed-goal input (ticket 21): present always, sendable only over a
+  // shell bridge with a live sidecar (see input.js).
+  const sendable = canSend(inputRow);
+  el.goal.disabled = !sendable;
+  el.send.disabled = !sendable;
 }
 
 /** @param {import('./reduce.js').LogEntry} entry */
@@ -192,6 +205,65 @@ async function invokeShell(cmd, args) {
   return null;
 }
 
+/**
+ * One typed-goal send from the input row (ticket 21): one `hud_invoke` shell
+ * call with the trimmed, non-empty goal, or nothing at all. The box clears
+ * only after the shell ACCEPTS the send (hud_invoke resolves): on rejection
+ * the typed goal stays in the box so the user does not have to retype it.
+ * A failed send is logged honestly and the liveness state is refreshed so
+ * the row re-disables itself.
+ */
+function onSendGoal() {
+  const el = dom();
+  const goal = normalizeGoal(el.goal.value);
+  if (goal === null || !canSend(inputRow)) return;
+  const box = el.goal;
+  invokeShell('hud_invoke', { goal })
+    .then(() => {
+      box.value = '';
+    })
+    .catch((err) => {
+      console.error('[thera-hud] hud_invoke failed', err);
+    })
+    .then(() => refreshSidecarLiveness());
+}
+
+/**
+ * Re-query the shell for sidecar liveness (`sidecar_status`, the same health
+ * surface the shell Tray path uses) and fold the answer into the input row.
+ * Refreshed after every HUD frame — frames prove the bridge; this proves the
+ * sidecar — and after every send. Best-effort (A3): without a bridge it is a
+ * no-op and the row stays inert; a failed query is logged and changes
+ * nothing — it is never treated as a sidecar death.
+ */
+async function refreshSidecarLiveness() {
+  let status;
+  try {
+    status = await invokeShell('sidecar_status');
+  } catch (err) {
+    console.error('[thera-hud] sidecar_status failed', err);
+    return;
+  }
+  if (status === null) return;
+  inputRow = reduceInput(inputRow, status?.running ? 'sidecar-running' : 'sidecar-down');
+  render();
+}
+
+/** The input row's listeners are attached once per page (boot). */
+let inputWired = false;
+
+/** Wire Enter + send-button on the input row; no-op without those elements. */
+function wireInput() {
+  if (inputWired) return;
+  const el = dom();
+  if (!el.goal || !el.send) return;
+  inputWired = true;
+  el.goal.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') onSendGoal();
+  });
+  el.send.addEventListener('click', () => onSendGoal());
+}
+
 /** The single entry point every HudEvent source funnels through. */
 export function ingest(rawEvent) {
   try {
@@ -202,6 +274,7 @@ export function ingest(rawEvent) {
     return;
   }
   render();
+  refreshSidecarLiveness();
 }
 
 /**
@@ -255,6 +328,7 @@ export function reset() {
   view = initialView();
   deferredQueue = emptyQueue();
   chat = initialChat();
+  inputRow = initialInput();
   try {
     render();
   } catch {
@@ -316,6 +390,7 @@ export async function start() {
     console.error('[thera-hud] render at boot failed', err);
     return;
   }
+  wireInput();
 
   const { enabled, speed } = demoConfig();
   if (enabled) {
@@ -333,7 +408,12 @@ export async function start() {
       '[thera-hud] no Desktop Shell bridge (window.__TAURI__ missing); HUD cannot receive events',
     );
     ingest({ state: 'stopped', detail: 'no Desktop Shell bridge — HUD cannot receive events. Restart Thera.' });
+    return;
   }
+  // The bridge exists: enable (or keep disabled by) the typed-goal input per
+  // the shell's own liveness report.
+  inputRow = reduceInput(inputRow, 'bridge-found');
+  await refreshSidecarLiveness();
 }
 
 function startDemo(speed) {
