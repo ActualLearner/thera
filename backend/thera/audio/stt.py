@@ -39,7 +39,11 @@ DEFAULT_BASE_URL = "https://api.tokenfactory.nebius.com/v1"
 
 
 class STTNotConfiguredError(RuntimeError):
-    """Raised when STT is asked to run without a Nebius API key."""
+    """Raised when STT is asked to run without any STT leg's key.
+
+    No ``DEEPGRAM_API_KEY`` (the shipped streaming transport) and no
+    ``NEBIUS_API_KEY`` (Parakeet, design intent) — the reason names both.
+    """
 
 
 @dataclass(frozen=True)
@@ -207,8 +211,6 @@ class _ServerMessage(msgspec.Struct, frozen=True):
 
 def _parse_frame(raw: str) -> _ParsedFrame:
     """One server frame → how to consume it.
-
-    One server frame → how to consume it.
 
     Undecodable bytes degrade loudly (labelled `DeepgramSTTError`) — a stream
     whose frames are garbage is a dead transport, not silence to paper over.
