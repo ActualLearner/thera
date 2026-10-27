@@ -1,6 +1,6 @@
 # 23: Groq fallback classifier behind the frozen contract + ADR-0007 amendment
 
-**Status:** implemented on feat/ticket-23-groq-classifier (not merged; review pending)
+**Status:** merged — milestone-2 PR #18 squash-merged to `main` as `07dffb6` (2026-10-27); reviews: per-ticket GO (+3 folds) + final whole-tree GO. Live p50/p99 pending the user's `GROQ_API_KEY` (`classifier_probe.py --provider groq`).
 **Blocked by:** none (hermetically testable; live leg gated on user's `GROQ_API_KEY`)
 **Source:** user directive 2026-10-26 ("search for a Jev-like classifier, free with API key") + `docs/research/free-provider-options-2026-10-26.md` Q1 (winner: Groq free tier `openai/gpt-oss-20b`, strict structured outputs, the 2-jobs pattern fits ONE POST — contradicting ADR-0007's stale "two prompts in practice" note; runner-up Gemini).
 
