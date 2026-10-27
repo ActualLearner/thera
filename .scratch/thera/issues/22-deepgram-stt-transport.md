@@ -1,6 +1,6 @@
 # 22: Real streaming STT — Deepgram transport behind the frozen `STTTransport` seam
 
-**Status:** implemented on feat/ticket-22-deepgram-stt (not merged; review pending)
+**Status:** merged — milestone-2 PR #18 squash-merged to `main` as `07dffb6` (2026-10-27); reviews: per-ticket GO-after-fixes (10 folds) + final whole-tree GO (+3 doc-polish folds). Live mic leg pending the user's `DEEPGRAM_API_KEY`.
 **Blocked by:** none (transport is testable hermetically; live leg gated on user's `DEEPGRAM_API_KEY`)
 **Source:** user directive 2026-10-26 ("work on the voice" now, no Nebius key yet) + `docs/research/free-provider-options-2026-10-26.md` Q2 (winner: Deepgram streaming WebSocket — $200 free credit, no card, credits never expire, real streaming with partials; runner-up Gemini Live).
 

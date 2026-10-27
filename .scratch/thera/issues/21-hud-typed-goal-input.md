@@ -1,6 +1,6 @@
 # 21: HUD typed-goal input — the user can invoke a goal from the GUI
 
-**Status:** implemented on feat/ticket-21-hud-typed-input (not merged; PR pending)
+**Status:** merged — milestone-2 PR #18 squash-merged to `main` as `07dffb6` (2026-10-27); reviews: per-ticket GO (+4 folds) + final whole-tree GO + driver fold of the three P3 doc nits (STT docstrings + `.env.example`).
 **Blocked by:** none
 **Source:** user's manual runbook run 2026-10-26: "the GUI isn't that good (no input box for the chat)". The runbook predicted this gap (checklist step 1: "Tauri: more room once built"). Highest-priority milestone-2 item: demo-visible, keyless-testable.
 
