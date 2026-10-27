@@ -9,13 +9,18 @@ process, sleeps, or needs a display.
 
 from __future__ import annotations
 
+import io
 import json
+import sys
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from thera.classifier.groq_client import GroqClassifierClient
+from thera.classifier.jev_client import JevClassifierClient
 from thera.composition import Composition, CompositionApp, ProviderSeams, boot
+from thera.contracts import InterruptLabel
 from thera.execution.executor import Executor
 from thera.execution.linux import LinuxController
 from thera.interrupts.barge_in import BargeInController, Ignore
@@ -28,6 +33,7 @@ from tests.composition_fakes import (
     GatedRunner,
     canned_profile_factory,
     classifier_label_reply,
+    groq_verdict_reply,
     tier1_plan_reply,
 )
 
@@ -454,6 +460,155 @@ def test_degraded_no_key_typed_path_reports_honest_failure(tmp_path):
     assert [record["kind"] for record in chats] == ["transcript", "verdict"]
     assert chats[-1]["succeeded"] is False
     assert "NEBIUS_API_KEY" in (chats[-1]["detail"] or "")
+
+
+# ---------------------------------------------------------------------------
+# Ticket 23: classifier-leg selection (Jev primary, Groq fallback, floor last)
+# ---------------------------------------------------------------------------
+
+
+def _clear_classifier_env(monkeypatch) -> None:
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+
+
+def test_typesafe_key_still_takes_the_primary_leg(tmp_path, monkeypatch):
+    """Selection order, first leg: a resolved TYPESAFE key keeps Jev as the
+    classifier even when a Groq key is also present (calibration win)."""
+    _clear_classifier_env(monkeypatch)
+    composed = boot(
+        _settings_file(tmp_path),
+        episodes_path=tmp_path / "memory" / "episodes.db",
+        profile_path=tmp_path / "pc_profile.json",
+        classifier_api_key="test-classifier-key",
+        tier1_api_key="test-tier1-key",
+        groq_api_key="test-groq-key",
+        seams=ProviderSeams(
+            classifier_http=FakeHttpClient(),
+            controller_runner=GatedRunner(),
+            profile_builder=canned_profile_factory(),
+            memory_snapshot=lambda: None,
+            frame_write=(lambda line: None),
+        ),
+    )
+    assert isinstance(composed.classifier, JevClassifierClient)
+    assert composed.classifier.api_key == "test-classifier-key"
+
+
+def test_no_typesafe_key_selects_the_groq_fallback_and_boots_openly(tmp_path, monkeypatch):
+    """Second leg: no TYPESAFE key but a GROQ key → the free fallback serves
+    the frozen seam, and boot names it openly on stderr."""
+    _clear_classifier_env(monkeypatch)
+    stderr = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", stderr)
+    composed = boot(
+        _settings_file(tmp_path),
+        episodes_path=tmp_path / "memory" / "episodes.db",
+        profile_path=tmp_path / "pc_profile.json",
+        classifier_api_key=None,
+        tier1_api_key="test-tier1-key",
+        groq_api_key="test-groq-key",
+        seams=ProviderSeams(
+            classifier_http=FakeHttpClient(groq_verdict_reply("steer", False)),
+            controller_runner=GatedRunner(),
+            profile_builder=canned_profile_factory(),
+            memory_snapshot=lambda: None,
+            frame_write=(lambda line: None),
+        ),
+    )
+
+    assert isinstance(composed.classifier, GroqClassifierClient)
+    # The fallback serves the same frozen seam with real (not invented)
+    # verdicts through the same injected transport seam.
+    verdict = composed.classifier.classify_interrupt_detailed("use chromium instead")
+    assert verdict.label is InterruptLabel.STEER
+    assert verdict.degraded is False
+    assert len(composed.seams.classifier_http.calls) == 1  # one POST
+
+    note = stderr.getvalue()
+    assert "classifier: Groq fallback — no TYPESAFE_API_KEY" in note
+    # and the note claims nothing: latency + confidence stay honest.
+    assert "uncalibrated" in note
+    assert "unverified" in note
+
+
+def test_env_only_groq_key_selects_the_fallback(tmp_path, monkeypatch):
+    """Boot resolves the fallback from the environment when the caller passes
+    nothing (the production sidecar path)."""
+    _clear_classifier_env(monkeypatch)
+    monkeypatch.setenv("GROQ_API_KEY", "env-groq-key")
+    composed = boot(
+        _settings_file(tmp_path),
+        episodes_path=tmp_path / "memory" / "episodes.db",
+        profile_path=tmp_path / "pc_profile.json",
+        tier1_api_key="test-tier1-key",
+        seams=ProviderSeams(
+            classifier_http=FakeHttpClient(groq_verdict_reply("enqueue", True)),
+            controller_runner=GatedRunner(),
+            profile_builder=canned_profile_factory(),
+            memory_snapshot=lambda: None,
+            frame_write=(lambda line: None),
+        ),
+    )
+    assert isinstance(composed.classifier, GroqClassifierClient)
+    assert composed.classifier.is_complete("open gmail") is True
+
+
+def test_neither_key_keeps_the_degraded_floor_identical(tmp_path, monkeypatch):
+    """No key anywhere → today's floor-agreeing degraded Jev client,
+    byte-identical boot note — the no-key demo safety net never regresses."""
+    _clear_classifier_env(monkeypatch)
+    stderr = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", stderr)
+    composed = boot(
+        _settings_file(tmp_path),
+        episodes_path=tmp_path / "memory" / "episodes.db",
+        profile_path=tmp_path / "pc_profile.json",
+        classifier_api_key="",
+        tier1_api_key="test-tier1-key",
+        groq_api_key="",
+        seams=ProviderSeams(
+            classifier_http=FakeHttpClient(),
+            controller_runner=GatedRunner(),
+            profile_builder=canned_profile_factory(),
+            memory_snapshot=lambda: None,
+            frame_write=(lambda line: None),
+        ),
+    )
+
+    assert isinstance(composed.classifier, JevClassifierClient)
+    assert composed.classifier.api_key == ""
+    assert (
+        "classifier: DEGRADED — no TYPESAFE_API_KEY; interrupt labels "
+        "agree with the VAD floor (accelerator-only), no fabricated confidence"
+        in stderr.getvalue()
+    )
+
+
+def test_explicit_empty_typesafe_key_pins_the_floor_even_with_a_groq_key(
+    tmp_path, monkeypatch
+):
+    """The documented explicit-empty no-key boot means the floor ONLY: the
+    fallback leg is deliberately not consulted, so the safety net stays
+    invocable on machines that carry a GROQ_API_KEY in their env."""
+    _clear_classifier_env(monkeypatch)
+    monkeypatch.setenv("GROQ_API_KEY", "env-groq-key")
+    composed = boot(
+        _settings_file(tmp_path),
+        episodes_path=tmp_path / "memory" / "episodes.db",
+        profile_path=tmp_path / "pc_profile.json",
+        classifier_api_key="",
+        tier1_api_key="test-tier1-key",
+        seams=ProviderSeams(
+            classifier_http=FakeHttpClient(),
+            controller_runner=GatedRunner(),
+            profile_builder=canned_profile_factory(),
+            memory_snapshot=lambda: None,
+            frame_write=(lambda line: None),
+        ),
+    )
+    assert isinstance(composed.classifier, JevClassifierClient)
+    assert composed.classifier.is_complete("open gmail") is False
 
 
 def test_frame_writer_dead_transport_degrades_to_stderr_never_raises(capsys):

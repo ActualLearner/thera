@@ -3,8 +3,10 @@
 ``boot()`` is the production constructor every milestone-1 seam listed as
 pending: typed settings (seeded on first save), the PC profile rebuilt at
 boot (ADR-0002), the ``episodes.db`` Long-Term Store, ``memory_search``
-handed to the Tier-1 planner, the real provider clients (no key → the honest
-degraded Jev client that agrees with the VAD floor), the Pipeline composed
+handed to the Tier-1 planner, the real provider clients — the classifier
+leg selected keyless-first (TypeSafe key → Jev; else ``GROQ_API_KEY`` → the
+free Groq fallback, ticket 23/ADR-0007 addendum; else the honest degraded
+Jev client that agrees with the VAD floor) —, the Pipeline composed
 with the chat relay, the transcript-level barge-in controller, the deferred
 queue, and the ``AbortToken`` wired to the real
 ``LinuxController.kill_current_step`` kill path. Ticket-16 warm/X11 are built
@@ -38,6 +40,7 @@ Vision Gate / Tier-2 escalation loop (milestone-2).
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 from dataclasses import dataclass
@@ -65,7 +68,14 @@ from thera.audio.capture import (
 from thera.audio.endpointing import EndpointingController
 from thera.audio.stt import StreamingSTT
 from thera.chatlog import AnyChatRecord, ChatLog, ChatRecord, chat_frame
-from thera.classifier.jev_client import JevClassifierClient
+from thera.classifier.groq_client import (
+    ENV_API_KEY as GROQ_API_KEY_ENV,
+    GroqClassifierClient,
+)
+from thera.classifier.jev_client import (
+    ENV_API_KEY as TYPESAFE_API_KEY_ENV,
+    JevClassifierClient,
+)
 from thera.contracts import GroundingResolver, HudEvent
 from thera.execution.abort import AbortToken
 from thera.execution.executor import Executor
@@ -257,7 +267,10 @@ class Composition:
     """Everything ``boot`` built, addressable for wiring checks and tests."""
 
     settings: SettingsStore
-    classifier: JevClassifierClient
+    #: The classifier leg boot selected (ticket 23): the Jev client when a
+    #: TypeSafe key resolves, the Groq fallback when only `GROQ_API_KEY`
+    #: exists, or the degraded floor-agreeing Jev client with no key.
+    classifier: JevClassifierClient | GroqClassifierClient
     endpointing: EndpointingController
     memory: MemorySearchService
     episode_store: EpisodeStore
@@ -452,6 +465,7 @@ def boot(
     episodes_path: Path | None = None,
     profile_path: Path | None = None,
     classifier_api_key: str | None = None,
+    groq_api_key: str | None = None,
     tier1_api_key: str | None = None,
     seams: ProviderSeams | None = None,
 ) -> Composition:
@@ -468,9 +482,11 @@ def boot(
             ``~/.thera/pc_profile.json``. Used by both the boot rebuild and
             the settings ``rescan_pc`` action.
         classifier_api_key: TypeSafe key; ``None`` → ``TYPESAFE_API_KEY``.
-            An explicitly empty string is the documented no-key boot: every
-            classifier call degrades to the labelled safe default and agrees
-            with the VAD floor.
+            An explicitly empty string is the documented no-key boot: the
+            degraded floor-agreeing client only — no fallback leg is
+            consulted (safety net, ticket 23).
+        groq_api_key: Groq fallback key (ticket 23); ``None`` →
+            ``GROQ_API_KEY``. Consulted only when no TypeSafe key resolves.
         tier1_api_key: Nebius key; ``None`` → ``NEBIUS_API_KEY``. An empty
             key is not a boot failure — planning fails honestly per turn
             (STOPPED + verdict record), never crashing the app.
@@ -515,13 +531,57 @@ def boot(
         ),
     )
 
-    # 4. The classifier client. No key → the existing honest degraded client
-    # (labelled safe defaults; accelerator only, VAD floor still governs),
-    # never a crash and never a fabricated answer.
-    classifier = JevClassifierClient(
-        api_key=classifier_api_key,
-        http_client=seams.classifier_http,
+    # 4. The classifier leg (ticket 23, ADR-0007 addendum 2026-10-26).
+    # Selection order, keyless-first honesty preserved:
+    #   * a TypeSafe key → Jev (unchanged; the calibration win stays),
+    #   * else a GROQ_API_KEY → the free Groq fallback
+    #     (`openai/gpt-oss-20b`, one strict-schema POST for both verdicts),
+    #   * else today's floor-agreeing degraded Jev client, byte-identical
+    #     behaviour and boot note (the no-key demo safety net).
+    # An explicitly empty ``classifier_api_key`` pins the floor and skips the
+    # fallback leg on purpose, so the safety net stays invocable regardless
+    # of what the machine environment carries.
+    typesafe_key = (
+        classifier_api_key
+        if classifier_api_key is not None
+        else os.environ.get(TYPESAFE_API_KEY_ENV, "")
     )
+    if classifier_api_key == "":
+        groq_key = ""  # explicit no-key boot: the floor only, no fallback leg
+    elif groq_api_key is not None:
+        groq_key = groq_api_key
+    else:
+        groq_key = os.environ.get(GROQ_API_KEY_ENV, "")
+    classifier: JevClassifierClient | GroqClassifierClient
+    if typesafe_key:
+        classifier = JevClassifierClient(
+            api_key=classifier_api_key,
+            http_client=seams.classifier_http,
+        )
+    elif groq_key:
+        classifier = GroqClassifierClient(
+            api_key=groq_api_key,
+            http_client=seams.classifier_http,
+        )
+        _wire_error(
+            "classifier: Groq fallback — no TYPESAFE_API_KEY; the free Groq "
+            f"leg is active ({classifier.model}); interrupt labels agree "
+            "with the VAD floor on degradation (accelerator-only); "
+            "confidence is uncalibrated and latency unverified until probed"
+        )
+    else:
+        # No hosted leg: the honest degraded client (labelled safe defaults;
+        # accelerator only, VAD floor still governs), never a crash and never
+        # a fabricated answer.
+        classifier = JevClassifierClient(
+            api_key=classifier_api_key,
+            http_client=seams.classifier_http,
+        )
+        _wire_error(
+            "classifier: DEGRADED — no TYPESAFE_API_KEY; interrupt labels "
+            "agree with the VAD floor (accelerator-only), no fabricated "
+            "confidence"
+        )
     endpointing = EndpointingController(classifier)
 
     # 5. Ticket-16 services, strictly behind their flags (default off).

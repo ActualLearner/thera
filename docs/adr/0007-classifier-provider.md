@@ -44,3 +44,73 @@ ADR-0003 described a "Jev-style discrete, non-autoregressive classifier (~30ms f
 - **HF Inference Providers / `hf-inference` CPU classifiers and zero-shot NLI.** Verified: no monthly credits for free users ($2/mo on PRO only), hf-inference focuses on CPU text-classification. Two-call problem (one pipeline call per question) plus unverified latency: fails both criteria.
 - **Fireworks AI / Together AI.** Fireworks has no permanent free tier (a $1 trial credit only). Together has structured outputs and cheap per-token pricing but no published free tier and unverified latency; nothing beats Groq's verifiably-free path.
 - **Training anything locally (SetFit, NeMo head, GLiNER).** Rejected again by the settled 2026-10-14 decision; not revisited.
+
+## Addendum (2026-10-26): the Groq fallback becomes primary-when-no-Jev — and one POST covers both jobs
+
+Evidence base: `docs/research/free-provider-options-2026-10-26.md` (Q1),
+fetched and primary-source-verified on 2026-10-26; produced alongside
+ticket 23.
+
+**Decision (fallback → primary-when-no-Jev):** while the Jev (TypeSafe)
+waitlist stays closed, the classifier leg is served by **Groq free tier,
+model `openai/gpt-oss-20b`, strict structured outputs**, against the
+OpenAI-compatible base `https://api.groq.com/openai/v1` (completions at
+`/chat/completions`). Env: `GROQ_API_KEY`, model override
+`GROQ_CLASSIFIER_MODEL` (default the pinned model above), URL override
+`GROQ_CLASSIFIER_URL` — provider-namespaced like the existing
+`TYPESAFE_*`/`NEBIUS_*` families (the research doc's generic
+`CLASSIFIER_MODEL`/`CLASSIFIER_BASE_URL` names are superseded by these).
+Selection order in `composition.boot` (keyless-first honesty preserved):
+a resolved TypeSafe key keeps Jev primary (the calibration win); a
+`GROQ_API_KEY` otherwise promotes the Groq fallback with an open boot note
+(`classifier: Groq fallback — no TYPESAFE_API_KEY; …`); no key anywhere
+keeps the existing floor-agreeing degraded behavior and its byte-identical
+`classifier: DEGRADED — no TYPESAFE_API_KEY; …` line — the no-key demo
+safety net never regresses. An explicitly empty `TYPESAFE_API_KEY`-slot
+value (boot param `classifier_api_key=""`) pins the floor and skips the
+fallback leg deliberately.
+
+**Correction of the stale "two prompts needed in practice" claim:** the
+original Decision's packed one-call wording assumed per-question prompts
+would be needed in practice. That stale note does not appear in this ADR's
+body — it lives in the 10-17 survey's verifier table,
+`docs/research/intent-classifier-options.md` (Q1 row 2, "two prompts needed
+in practice"). It is stale: with the single multi-purpose strict schema
+`thera_verdict` — `{action: enum[abort|steer|enqueue|ignore], complete:
+bool}`, all fields `required`, `additionalProperties: false` (`strict:
+true`) — **one POST returns both frozen-contract verdicts**, pinned
+hermetically by a fake-call-count test. Groq's constrained-decoding
+guarantee makes the reply always-parseable, so no best-effort retry path is
+needed. This is the one improvement over the survey's runner-up shape; the
+strict guarantee is a vendor claim verified from
+console.groq.com/docs/structured-outputs on 2026-10-26, not yet by our own
+live call.
+
+**Confidence calibration caveat (read before trusting any Groq "confidence"):**
+Groq's gpt-oss verdict carries **no calibrated confidence** — Jev's
+calibrated `choice`/`probabilities`/`confidence` have no strict-JSON
+equivalent, and any self-declared confidence a generator emits inside its
+own answer is *self-reported, not calibrated*. The shipped client therefore
+omits a confidence field from the schema entirely and leaves
+`InterruptVerdict.confidence`/`probabilities` as `None`; consumers that
+threshold on `min_confidence` must treat those as absent (advisory), and
+the Groq leg is capped at the same accelerator-only role the contract
+already guarantees (labels degrade to `ignore`, completeness defers to the
+VAD floor).
+
+**Latency stays Open-until-probed:** nothing in this amendment changes the
+"measured p50/p99 gate threshold tuning" rule. Groq publishes no
+TTFT/E2E figure for `openai/gpt-oss-20b` — the leg's real p50/p99 remain
+unverified until a real `GROQ_API_KEY` runs
+`backend/scripts/classifier_probe.py --provider groq` (which now accepts
+the leg explicitly, defaulting to auto-by-env). If the measured p99 misses
+the ~400ms VAD-floor band, `reasoning_effort` is the first knob, and
+`qwen/qwen3.8-27b` (same free plan, strict mode) is the same-client swap.
+
+Shipped with ticket 23: `thera.classifier.groq_client.GroqClassifierClient`
+(implementing the frozen seam with the same degradation contract and the
+same typed verdicts as the Jev client — extracted verbatim to
+`thera.classifier.verdicts`), the boot selection above, and the probe's
+`--provider {typesafe,groq}` auto-by-env mode. Out of scope, unchanged:
+Gemini free-tier runner-up (kept warm), the Nebius fallback, and Jev's
+waitlist race.
