@@ -63,7 +63,7 @@ from thera.audio.capture import (
     start_mic_capture,
 )
 from thera.audio.endpointing import EndpointingController
-from thera.audio.stt import StreamingSTT
+from thera.audio.stt import DEEPGRAM_CONSOLE_URL, DeepgramConfig, ParakeetConfig, StreamingSTT
 from thera.chatlog import AnyChatRecord, ChatLog, ChatRecord, chat_frame
 from thera.classifier.jev_client import JevClassifierClient
 from thera.contracts import GroundingResolver, HudEvent
@@ -226,8 +226,9 @@ class ProviderSeams:
       ``no_grounding`` on ``gui_click``); a caller may inject one without
       boot gaining its real builder.
     - ``stt``: the voice-path STT seam. ``None`` keeps the production
-      ``StreamingSTT.from_env()`` (the honest stub — the Parakeet wire
-      protocol is unconfirmed in-repo).
+      ``StreamingSTT.from_env()`` selection: ``DEEPGRAM_API_KEY`` → the real
+      Deepgram streaming transport (ticket 22); otherwise the honest
+      Parakeet stub, unchanged from before ticket 22.
     - ``frame_reader`` / ``speech_flags``: the ticket-19 capture seams.
       ``None`` keeps the real device defaults (``sounddevice`` capture,
       ``webrtcvad`` flags; only when the ``voice_capture`` settings flag is
@@ -578,6 +579,20 @@ def boot(
         deferred_queue=queue,
     )
 
+    # 8b. Ticket 22 item 3: one honest note naming the transport the voice
+    # path actually got (the `_stderr`-note facade; never a fabricated health
+    # claim — an injected test seam is named as such).
+    if seams.stt is None:
+        deepgram = DeepgramConfig.from_env()
+        parakeet = ParakeetConfig.from_env()
+        _wire_error(
+            stt_boot_note(
+                deepgram_key=deepgram.api_key,
+                nebius_key=parakeet.api_key,
+                deepgram_model=deepgram.model,
+            )
+        )
+
     app = CompositionApp(
         pipeline=pipeline, barge_in=barge_in, queue=queue, spawn_thread=seams.spawn_thread
     )
@@ -647,6 +662,40 @@ def _default_profile_builder() -> PcProfile:
     from thera.memory.pc_profile import build_default_pc_profile
 
     return build_default_pc_profile()
+
+
+def stt_boot_note(
+    *,
+    deepgram_key: str,
+    nebius_key: str,
+    deepgram_model: str,
+) -> str:
+    """One honest note line naming the selected streaming STT transport
+    (ticket 22 item 3). Pure function of the keys — tested with each env
+    shape; the boot emits it verbatim via the `_wire_error` facade.
+
+    With no key at all, the line names BOTH missing legs — the same "both
+    legs" fact the voice turn's own labelled stop carries (the stub /
+    precheck message in `thera.audio.stt`), so the runbook's degradation row
+    is code-verified, not aspirational.
+    """
+    if deepgram_key:
+        return (
+            "stt: provider deepgram-streaming (model "
+            f"{deepgram_model}) — voice turns stream partials then finals"
+        )
+    if nebius_key:
+        return (
+            "stt: parakeet-stub — NEBIUS_API_KEY is set but the Parakeet "
+            "streaming transport is unconfirmed in-repo (stub); voice turns "
+            "stop with a labelled error, the typed path is unaffected"
+        )
+    return (
+        "stt: no streaming STT key — set DEEPGRAM_API_KEY "
+        f"({DEEPGRAM_CONSOLE_URL}, the shipped transport) or NEBIUS_API_KEY "
+        "(Parakeet, design intent); voice turns stop with the labelled "
+        "unconfigured reason, the typed path is unaffected"
+    )
 
 
 def _wire_error(message: str) -> None:

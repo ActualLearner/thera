@@ -29,6 +29,11 @@ Single-context repo. This is the ubiquitous language for all specs, tickets, and
 | **Enqueue (Defer)** | User intent: queue a goal to run after the current ActionSequence completes (`"when you're done, do X"` / `"after that, do Y"`). Stored in Deferred Queue, auto-executed in order. Cancellable via voice (`"forget the queued one"`) and via HUD. | — |
 | **Barge-in** | The acoustic event of the user speaking while Executor or Tier 2 is active. Barge-in audio is routed to the Interrupt Classifier, not to STT→Tier 1 directly. | Not an intent; the transport |
 | **Parakeet** | NVIDIA Parakeet STT model via Nebius. Streaming speech-to-text for initial request capture. | — |
+  - Addendum (2026-10-26, ticket 22): the *shipped* streaming STT transport
+    today is Deepgram streaming (`STTTransport` seam,
+    `DEEPGRAM_API_KEY`; research doc
+    `docs/research/free-provider-options-2026-10-26.md` Q2). Parakeet-via-
+    Nebius stays design intent until that key arrives — no stickers claimed.
 | **Nebius Token Factory** | Nebius inference + fine-tuning API. Serves Parakeet, Nemotron-Nano/Super/Ultra, and any per-session adapters. | — |
 | **Nebius Serverless Endpoint / Job** | Nebius deployment primitives. Endpoints serve inference, Jobs run async simulation/batch work. | — |
 | **Tavily** | Search API. Used as a `memory_search`-adjacent tool for docs/web retrieval when PC/episode search is insufficient. Bonus prize eligibility. | — |
