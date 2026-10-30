@@ -1,6 +1,35 @@
-# Agent resume sheet (2026-10-27 refresh — milestone 2 merged)
+# Agent resume sheet (2026-10-29 refresh — design v3 awaiting approval)
 
-Supersedes the 2026-10-26 board. **Milestone 2 (tickets 21–23) is complete:**
+Supersedes the 2026-10-27 board. **The Nebius × NVIDIA hackathon is dropped.**
+Thera is now a general product: an ambient, voice-driven Linux desktop companion.
+The deadline is gone; the honesty rules and the merge/verification discipline stay.
+Current gate: **the v3 frontend mockups are not approved yet.** No implementation
+tickets until they are.
+
+## Design pivot (2026-10-29)
+
+- Frontend rebuilt mockups-first in `docs/design/` (untracked, so iteration is cheap).
+- v3 answered the seven review points: eyebrows and page ledes deleted, page height
+  locked (900/900, no scrollbar shift), sidebar active state full-bleed, chat replaced
+  with an agent transcript (`❯` prompt line + indented run cards, no bubbles), queue
+  moved from a right rail to a capped stack above the composer (three rows, then it
+  scrolls), composer rebuilt as one card whose primary action is `Queue` while running
+  and `Send` when idle, with `Alt+M` to interrupt and send the first queued goal.
+- `docs/design/anti-ai-tells.md` — 124-item checklist, sources, and what v3 changed.
+- `docs/design/README.md` — v3 implementation spec (shell, tokens, transcript anatomy,
+  queue/composer, BYOK keys, honesty rules, states, review hooks, verification).
+- **BYOK in the mockups:** three keys, one per leg; stored in `~/.thera/keys.json`
+  (mode 0600), never in `settings.json` or the log; env overrides stored with the source
+  shown; `untested` until a probe; Connect/Replace/Test/Remove per leg; absent legs name
+  their consequence and the head/rail/key count all agree.
+- Verified: all six pages 200, tag balance + `node --check` clean, document 900/900,
+  memory/first-run 0px inner overflow, 91 interaction checks pass (55 core + 36 BYOK),
+  dark/light and 1440/900/420 screenshots.
+- **Next:** user approves v3 page-by-page at `http://127.0.0.1:4173/`; then port
+  `tokens.css` into `src/hud/` and re-slice the keyless backlog as tickets 24+.
+
+## Milestone 2 (tickets 21–23) — merged before the pivot
+
 `integration/milestone-2` (21 + 22 + 23 with per-ticket fix rounds) went
 through PR #18 and squash-merged to `main` as `07dffb6`, verified at the tip:
 **1037 backend pytest (1 skip — the environment-designed `test_capture.py:406`
@@ -46,9 +75,13 @@ ticket files in `.scratch/thera/issues/` are status truth.
 
 ## Next actions
 
-1. User's runbook Result/Notes tail (steps 1–4 headless done? fold
-   deviations), then live-key probes once signups land.
-2. Slice the small keyless backlog items (3–6 above) as tickets 24+.
+1. **Design approval** — user reviews v3 at `http://127.0.0.1:4173/` (console,
+   memory, settings, first-run, chip; `?theme=light`, `?scroll=top`, chip
+   `?state=…&composer=open`). Iterate until approved. No implementation before that.
+2. Port the approved `tokens.css` + transcript/queue/composer into `src/hud/`,
+   screenshot-compare at 1440×900 both themes.
+3. Slice the small keyless backlog items (3–6 above) as tickets 24+, then live-key
+   probes once `DEEPGRAM_API_KEY` / `GROQ_API_KEY` land.
 
 ## Standing rules (unchanged)
 
@@ -63,7 +96,7 @@ ticket files in `.scratch/thera/issues/` are status truth.
   worktrees + `git branch -D` after (squash topology means branches aren't
   auto-merged; amended commits change the merge base — prefer applying fix
   rounds as `git diff <original> <amended>` patches).
-- Deadline: **2026-10-30** — same-working-day merge on reviewer GO.
+- No hackathon deadline. Same-working-day merge on reviewer GO still applies.
 
 ## Environment gotchas
 
