@@ -1,10 +1,12 @@
-# Agent resume sheet (2026-10-29 refresh — design v3 awaiting approval)
+# Agent resume sheet (2026-10-30 refresh — v3 approved, console merged)
 
-Supersedes the 2026-10-27 board. **The Nebius × NVIDIA hackathon is dropped.**
+Supersedes the 2026-10-29 board. **The Nebius × NVIDIA hackathon is dropped.**
 Thera is now a general product: an ambient, voice-driven Linux desktop companion.
 The deadline is gone; the honesty rules and the merge/verification discipline stay.
-Current gate: **the v3 frontend mockups are not approved yet.** No implementation
-tickets until they are.
+
+Current state: **v3 mockups approved 2026-10-30.** The frontend is being ported on
+`integration/hud-v3` (local, not pushed) as tickets 24–29. Ticket 24 (console
+surface) is merged as `b598448`; tickets 25–29 are sliced and waiting.
 
 ## Design pivot (2026-10-29)
 
@@ -25,8 +27,25 @@ tickets until they are.
 - Verified: all six pages 200, tag balance + `node --check` clean, document 900/900,
   memory/first-run 0px inner overflow, 91 interaction checks pass (55 core + 36 BYOK),
   dark/light and 1440/900/420 screenshots.
-- **Next:** user approves v3 page-by-page at `http://127.0.0.1:4173/`; then port
-  `tokens.css` into `src/hud/` and re-slice the keyless backlog as tickets 24+.
+- **Approved 2026-10-30.** Ported into `src/hud/` on `integration/hud-v3`; the
+  keyless backlog was re-sliced as tickets 24–29.
+
+## v3 frontend (tickets 24–29) — on `integration/hud-v3`
+
+Ticket files in `.scratch/thera/issues/` are the status truth.
+
+| Ticket | State |
+|---|---|
+| 24 — console surface | **merged** `b598448` (squash of `9e803fc`): tokens, shell, transcript turns + run cards, capped queue, Queue/Send composer, Alt+M/Stop interrupt end to end, 1280×860 window. Provider block, mic toggle and Memory/Settings rows deferred because their shell commands do not exist yet — each gap is named in the ticket. |
+| 25 — memory page | next |
+| 26 — settings + BYOK UI | queued |
+| 27 — BYOK backend (keys file 0600, env-wins) | queued |
+| 28 — first-run | queued |
+| 29 — chip window | queued |
+
+Verified at `b598448`: 110 node · 1039 pytest (1 environment skip) · 21 cargo ·
+mypy clean · `contracts.py` 0-line. Adversarial review returned FIX-FIRST; every
+fix was folded before the squash.
 
 ## Milestone 2 (tickets 21–23) — merged before the pivot
 
@@ -75,13 +94,13 @@ ticket files in `.scratch/thera/issues/` are status truth.
 
 ## Next actions
 
-1. **Design approval** — user reviews v3 at `http://127.0.0.1:4173/` (console,
-   memory, settings, first-run, chip; `?theme=light`, `?scroll=top`, chip
-   `?state=…&composer=open`). Iterate until approved. No implementation before that.
-2. Port the approved `tokens.css` + transcript/queue/composer into `src/hud/`,
-   screenshot-compare at 1440×900 both themes.
-3. Slice the small keyless backlog items (3–6 above) as tickets 24+, then live-key
-   probes once `DEEPGRAM_API_KEY` / `GROQ_API_KEY` land.
+1. **Ticket 25 (memory page)** — branch from `integration/hud-v3`; same
+   per-ticket worktree, TDD, full-suite re-runs, adversarial review, one
+   implementer for fixes, cleanup after the squash.
+2. Then 26 (settings + BYOK UI), 27 (BYOK backend), 28 (first-run), 29 (chip).
+3. Live-key probes once `DEEPGRAM_API_KEY` / `GROQ_API_KEY` land;
+   `classifier_probe.py --provider groq` p50/p99, then ADR-0007
+   Open→Accepted.
 
 ## Standing rules (unchanged)
 
