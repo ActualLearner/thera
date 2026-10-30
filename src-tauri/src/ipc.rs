@@ -55,6 +55,10 @@ pub enum BackendCommand {
     /// HUD trims and refuses blank goals; a blank that slips through
     /// degrades honestly in `parse_sidecar_command`, never here.
     Invoke { goal: String },
+    /// Interrupt the running turn (the console's Alt+M / Stop control).
+    /// The backend's AbortToken stops the in-flight step and the turn ends
+    /// `stopped`; its deferred-queue drain then runs the first queued goal.
+    Interrupt,
 }
 
 /// The other side of [`HudEvent`]: goals currently sitting in the Deferred
@@ -326,6 +330,16 @@ mod tests {
         };
         let json = serde_json::to_string(&cmd).unwrap();
         assert_eq!(json, "{\"type\":\"invoke\",\"goal\":\"open Spotify after this\"}");
+        let back: BackendCommand = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, cmd);
+    }
+
+    #[test]
+    fn an_interrupt_command_is_a_unit_frame() {
+        // Mirrors parse_sidecar_command's `interrupt` case (ticket 24).
+        let cmd = BackendCommand::Interrupt;
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert_eq!(json, "{\"type\":\"interrupt\"}");
         let back: BackendCommand = serde_json::from_str(&json).unwrap();
         assert_eq!(back, cmd);
     }

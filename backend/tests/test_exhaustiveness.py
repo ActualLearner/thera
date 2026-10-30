@@ -25,6 +25,7 @@ from thera.audio.capture import (
 from thera.audio.endpointing import EndpointDecision, EndpointReason
 from thera.composition import (
     CompositionApp,
+    InterruptRequested,
     TypedGoalDropped,
     TypedGoalQueued,
     TypedGoalOutcome,
@@ -40,6 +41,7 @@ from thera.interrupts.barge_in import (
     decision_from_label,
 )
 from thera.queue.deferred import (
+    InterruptCommand,
     InvalidSidecarCommand,
     InvokeGoalCommand,
     CancelGoalCommand,
@@ -180,14 +182,15 @@ def test_the_interrupt_decision_union_is_closed() -> None:
 
 
 def test_the_sidecar_command_union_is_closed() -> None:
-    """Exactly the four stdin commands; a new command line must parse into a
-    fifth variant (and be dispatched everywhere) or this fails."""
+    """Exactly the five stdin commands; a new command line must parse into a
+    sixth variant (and be dispatched everywhere) or this fails."""
 
     variants = set(get_type_hints(parse_sidecar_command)["return"].__args__)
     assert variants == {
         CancelGoalCommand,
         InvokeGoalCommand,
         UtteranceCommand,
+        InterruptCommand,
         InvalidSidecarCommand,
     }
 
@@ -195,6 +198,7 @@ def test_the_sidecar_command_union_is_closed() -> None:
         CancelGoalCommand("g1"),
         InvokeGoalCommand("goal"),
         UtteranceCommand("stop"),
+        InterruptCommand(),
         InvalidSidecarCommand("reason"),
     ):
         match command:
@@ -207,6 +211,8 @@ def test_the_sidecar_command_union_is_closed() -> None:
             case UtteranceCommand(transcript=transcript):
                 role = "barge-in"
                 assert transcript
+            case InterruptCommand():
+                role = "explicit interrupt"
             case InvalidSidecarCommand():
                 role = "degraded"
             case _ as unreachable:
@@ -233,6 +239,7 @@ def test_the_typed_goal_outcome_surface_is_exhaustive() -> None:
         | {_Invalid}
         | set(get_args(TypedGoalOutcome))
         | {InterruptOutcome}
+        | {InterruptRequested}
     )
 
     for outcome in (

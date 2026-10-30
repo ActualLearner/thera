@@ -35,6 +35,7 @@ from thera.queue.deferred import (
     GoalSaid,
     Idle,
     InvalidSidecarCommand,
+    InterruptCommand,
     InvokeGoalCommand,
     InvokeNow,
     NoChange,
@@ -427,13 +428,19 @@ def test_invoke_and_utterance_command_lines_parse_to_typed_commands() -> None:
     ) == UtteranceCommand("stop")
 
 
+def test_the_interrupt_line_parses_to_the_explicit_interrupt_command() -> None:
+    """Ticket 24: Stop / Alt+M has no transcript and no classifier."""
+    assert parse_sidecar_command('{"type":"interrupt"}') == InterruptCommand()
+
+
 def test_non_queue_command_lines_never_reach_the_queue_fsm() -> None:
     """`DeferredQueue.handle_command` stays a queue-relevant surface: the
-    invoke/utterance lines are the composition entry's to dispatch."""
+    invoke/utterance/interrupt lines are the composition entry's to dispatch."""
     queue = DeferredQueue(id_factory=_Ids("g1"))
     for line in (
         '{"type":"invoke","goal":"open the browser"}',
         '{"type":"utterance","transcript":"stop"}',
+        '{"type":"interrupt"}',
     ):
         outcome = queue.handle_command(line)
         assert isinstance(outcome, InvalidSidecarCommand), line

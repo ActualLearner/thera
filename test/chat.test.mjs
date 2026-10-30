@@ -230,6 +230,9 @@ test('demo chat frames are well-formed records for the chat panel', () => {
     'action',
     'action',
     'verdict',
+    'transcript',
+    'plan',
+    'action',
   ]);
   for (const record of records) {
     assert.ok(record.id.length > 0);

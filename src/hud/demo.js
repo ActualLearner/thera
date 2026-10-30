@@ -7,7 +7,9 @@
  * provisional QueueSnapshot frames the shell forwards to the HUD.
  *
  * Sequence: listening → executing (1/3) → executing (2/3) → trying_again →
- * executing (3/3) → done, with two goals queued mid-flight.
+ * executing (3/3) → done, with two goals queued mid-flight; then four goals
+ * are queued and the first drains as a running second turn, leaving the queue
+ * full enough to exercise its three-row cap.
  */
 
 /**
@@ -154,6 +156,71 @@ export const DEMO_EVENTS = [
       succeeded: true,
       detail: null,
     },
+  },
+  // The deferred queue drains after the first turn: the first queued goal
+  // starts as the next turn while the rest stay queued (four rows exercise
+  // the capped, scrolling queue in the dock).
+  {
+    delayMs: 500,
+    queue: [
+      { id: 'b2', goal: 'after that, mute notifications' },
+      { id: 'b3', goal: 'set a timer for 20 minutes' },
+      { id: 'b4', goal: 'dim the screen' },
+      { id: 'b5', goal: 'play my focus mix' },
+    ],
+  },
+  {
+    delayMs: 0,
+    chat: {
+      id: 'demo-7',
+      timestamp: DEMO_TS + 0.6,
+      kind: 'transcript',
+      text: "when you're done, open Gmail",
+    },
+  },
+  {
+    delayMs: 0,
+    chat: {
+      id: 'demo-8',
+      timestamp: DEMO_TS + 0.65,
+      kind: 'plan',
+      rationale: 'Open Gmail, then leave it focused.',
+      confidence: 0.88,
+      steps: [
+        { tool: 'xdg-open', args: { target: 'https://mail.google.com' } },
+        { tool: 'wmctrl', args: { target: 'Chrome' } },
+      ],
+    },
+  },
+  {
+    delayMs: 300,
+    state: 'executing',
+    step_index: 1,
+    step_total: 2,
+    detail: 'xdg-open https://mail.google.com',
+  },
+  {
+    delayMs: 0,
+    chat: {
+      id: 'demo-9',
+      timestamp: DEMO_TS + 0.7,
+      kind: 'action',
+      step_index: 1,
+      step_total: 2,
+      step: { tool: 'xdg-open', args: { target: 'https://mail.google.com' } },
+      ok: true,
+      exit_code: 0,
+      stdout: '',
+      stderr: '',
+      reason: null,
+    },
+  },
+  {
+    delayMs: 400,
+    state: 'executing',
+    step_index: 2,
+    step_total: 2,
+    detail: 'wmctrl -a Chrome',
   },
 ];
 

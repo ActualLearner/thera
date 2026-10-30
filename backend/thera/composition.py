@@ -96,6 +96,7 @@ from thera.queue.deferred import (
     CancelGoalCommand,
     DeferredQueue,
     Dropped,
+    InterruptCommand,
     InvalidSidecarCommand,
     InvokeGoalCommand,
     InvokeNow,
@@ -329,6 +330,19 @@ class TypedGoalDropped:
 TypedGoalOutcome = TypedGoalStarted | TypedGoalQueued | TypedGoalDropped
 
 
+@dataclass(frozen=True)
+class InterruptRequested:
+    """The user explicitly interrupted the running turn (Stop / Alt+M).
+
+    ``killed_step`` is the AbortToken's honest answer: True only when a live
+    step was actually killed; False when the sequence was between steps (the
+    Executor still stops at the next boundary) or no latch was wired.
+    """
+
+    killed_step: bool
+    reason: str | None = None
+
+
 def _spawn_daemon_thread(run: Callable[[], None]) -> None:
     threading.Thread(target=run, name="thera-typed-goal", daemon=True).start()
 
@@ -357,10 +371,12 @@ class CompositionApp:
         barge_in: BargeInController,
         queue: DeferredQueue,
         spawn_thread: Callable[[Callable[[], None]], None] | None = None,
+        abort_token: AbortToken | None = None,
     ) -> None:
         self._pipeline = pipeline
         self._barge_in = barge_in
         self._queue = queue
+        self._abort_token = abort_token
         self._spawn_thread = (
             spawn_thread if spawn_thread is not None else _spawn_daemon_thread
         )
@@ -387,6 +403,22 @@ class CompositionApp:
             return self._barge_in.observe(transcript)
         return decision
 
+    def interrupt(self) -> InterruptRequested:
+        """Stop the running turn through the shared AbortToken.
+
+        No classifier and no transcript: Stop / Alt+M is explicit user
+        intent, so it goes straight to the same latch the barge-in kill path
+        uses. A missing latch is reported honestly (``killed_step=False`` plus
+        the reason) rather than pretending the turn stopped. The Executor
+        ends the sequence ``stopped`` and the turn's queue drain then runs the
+        first deferred goal.
+        """
+        if self._abort_token is None:
+            return InterruptRequested(
+                killed_step=False, reason="no abort latch wired"
+            )
+        return InterruptRequested(killed_step=self._abort_token.request())
+
     def voice_turn(self, source: MicAudioSource) -> PipelineResult:
         """One endpointed voice turn, serialized with typed turns.
 
@@ -400,15 +432,21 @@ class CompositionApp:
 
     def stdin_command(
         self, line: str
-    ) -> QueueOutcome | InvalidSidecarCommand | TypedGoalOutcome | InterruptOutcome:
+    ) -> (
+        QueueOutcome
+        | InvalidSidecarCommand
+        | TypedGoalOutcome
+        | InterruptOutcome
+        | InterruptRequested
+    ):
         """One sidecar stdin line; malformed lines degrade with a reason,
         never raise.
 
-        ``cancel_goal`` (HUD click) and ``utterance`` (transcript-level
-        barge-in, the shipped ticket-10 seam) route to the queue/barge-in
-        entries; ``invoke`` (ticket 19's runtime typed-goal entry) runs the
-        goal now when Thera is idle and joins the deferred FIFO while a
-        turn is in flight.
+        ``cancel_goal`` (HUD click), ``interrupt`` (console Stop / Alt+M),
+        and ``utterance`` (transcript-level barge-in, the shipped ticket-10
+        seam) route to the queue/barge-in entries; ``invoke`` (ticket 19's
+        runtime typed-goal entry) runs the goal now when Thera is idle and
+        joins the deferred FIFO while a turn is in flight.
         """
         command = parse_sidecar_command(line)
         match command:
@@ -418,6 +456,8 @@ class CompositionApp:
                 return self._typed_goal(goal)
             case UtteranceCommand(transcript=transcript):
                 return self.utterance(transcript)
+            case InterruptCommand():
+                return self.interrupt()
             case InvalidSidecarCommand():
                 return command
             case _ as unreachable:
@@ -665,7 +705,11 @@ def boot(
         )
 
     app = CompositionApp(
-        pipeline=pipeline, barge_in=barge_in, queue=queue, spawn_thread=seams.spawn_thread
+        pipeline=pipeline,
+        barge_in=barge_in,
+        queue=queue,
+        spawn_thread=seams.spawn_thread,
+        abort_token=abort_token,
     )
 
     # 9. Voice capture (ticket 19): strictly behind the settings flag (default

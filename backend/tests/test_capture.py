@@ -42,6 +42,7 @@ from thera.audio.capture import (
 from thera.audio.endpointing import EndpointReason, EndpointingController
 from thera.composition import (
     Composition,
+    InterruptRequested,
     TypedGoalDropped,
     TypedGoalQueued,
     TypedGoalStarted,
@@ -700,6 +701,36 @@ def test_an_utterance_while_idle_is_deterministic_and_non_interrupting(tmp_path)
 
     assert isinstance(outcome.decision, Ignore)
     assert booted.tier1.calls == []
+
+
+def test_an_explicit_interrupt_line_kills_the_running_step(tmp_path):
+    """Ticket 24: the console's Stop / Alt+M line goes straight to the shared
+    AbortToken (no classifier), kills the live step, and the turn ends
+    ``stopped`` — never a fabricated success."""
+    runner = GatedRunner(block_on_call=1)
+    booted = _voice_boot(
+        tmp_path,
+        runner=runner,
+        tier1_replies=[
+            tier1_plan_reply([{"tool": "bash", "args": {"command": "echo one"}}]),
+        ],
+    )
+    app = booted.composition.app
+
+    started = app.stdin_command('{"type":"invoke","goal":"do the thing"}')
+    assert isinstance(started, TypedGoalStarted)
+    worker = threading.Thread(target=booted.spawn_record[0], name="typed-goal")
+    worker.start()
+    runner.arrived(1).wait()
+
+    outcome = app.stdin_command('{"type":"interrupt"}')
+
+    assert isinstance(outcome, InterruptRequested)
+    assert outcome.killed_step is True
+    worker.join()
+
+    assert runner.kill_calls == 1
+    assert any('"state": "stopped"' in line for line in booted.lines)
 
 
     def test_a_failed_lazy_open_logs_its_one_line_never_a_duplicate_read_line(

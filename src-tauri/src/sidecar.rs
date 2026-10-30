@@ -529,6 +529,30 @@ pub fn hud_invoke(app: AppHandle, goal: String) -> Result<(), String> {
     }
 }
 
+/// Tauri command: ask the Agent Backend to interrupt the running turn
+/// (console Alt+M / Stop). Same guard as [`hud_invoke`]: with no supervisor
+/// or a dead sidecar the request is an honest error, never a silent success.
+/// The backend's AbortToken owns the actual stop; the next frame is the
+/// source of truth for what happened.
+#[tauri::command]
+pub fn hud_interrupt(app: AppHandle) -> Result<(), String> {
+    let sup = app.try_state::<Supervisor>();
+    let decision = invoke_guard(sup.is_some(), sup.as_ref().is_some_and(|s| s.status().running));
+    match decision {
+        InvokeDecision::Send => {
+            sup.expect("Send implies a supervisor")
+                .send_command(&BackendCommand::Interrupt);
+            Ok(())
+        }
+        InvokeDecision::RejectNoSupervisor => {
+            Err("no Agent Backend supervisor: interrupt not sent".into())
+        }
+        InvokeDecision::RejectNotRunning => {
+            Err("Agent Backend is not running: interrupt not sent".into())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

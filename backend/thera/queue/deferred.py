@@ -525,13 +525,30 @@ class UtteranceCommand:
 
 
 @dataclass(frozen=True)
+class InterruptCommand:
+    """The console's explicit interrupt (ticket 24): ``{"type":"interrupt"}``.
+
+    Unlike ``utterance`` there is no transcript and no classifier: the user
+    pressed Stop / Alt+M, so the request goes straight to the shared
+    AbortToken. The turn ends ``stopped`` and its queue drain runs the first
+    deferred goal, exactly as a spoken abort would.
+    """
+
+
+@dataclass(frozen=True)
 class InvalidSidecarCommand:
     """A malformed/unknown command line; the caller logs it and moves on."""
 
     reason: str
 
 
-SidecarCommand = CancelGoalCommand | InvokeGoalCommand | UtteranceCommand | InvalidSidecarCommand
+SidecarCommand = (
+    CancelGoalCommand
+    | InvokeGoalCommand
+    | UtteranceCommand
+    | InterruptCommand
+    | InvalidSidecarCommand
+)
 
 
 def parse_sidecar_command(line: object) -> SidecarCommand:
@@ -579,6 +596,8 @@ def parse_sidecar_command(line: object) -> SidecarCommand:
                     f"got {transcript!r}"
                 )
             return UtteranceCommand(transcript.strip())
+        case "interrupt":
+            return InterruptCommand()
         case _:
             return InvalidSidecarCommand(f"unknown sidecar command {command_type!r}")
 
@@ -737,6 +756,11 @@ class DeferredQueue:
             case UtteranceCommand():
                 return InvalidSidecarCommand(
                     "utterance is not a queue command; it is dispatched by "
+                    "the composition entry"
+                )
+            case InterruptCommand():
+                return InvalidSidecarCommand(
+                    "interrupt is not a queue command; it is dispatched by "
                     "the composition entry"
                 )
             case InvalidSidecarCommand():
