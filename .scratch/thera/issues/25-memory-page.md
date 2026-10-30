@@ -1,6 +1,6 @@
 # 25: Memory — episode log, search, profile
 
-**Status:** in progress — ready for review (ticket-25-memory → integration/hud-v3)
+**Status:** merged — `d6df9de` on `integration/hud-v3` (squash of `4d29f3d`)
 **Blocked by:** 24 (shell + tokens)
 **Source:** approved `docs/design/mockups/memory.html`, README §4 Memory.
 

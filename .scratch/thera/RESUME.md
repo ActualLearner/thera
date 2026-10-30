@@ -1,4 +1,4 @@
-# Agent resume sheet (2026-10-30 refresh — v3 approved, console merged)
+# Agent resume sheet (2026-10-30 refresh — v3 approved, console + memory merged)
 
 Supersedes the 2026-10-29 board. **The Nebius × NVIDIA hackathon is dropped.**
 Thera is now a general product: an ambient, voice-driven Linux desktop companion.
@@ -6,7 +6,8 @@ The deadline is gone; the honesty rules and the merge/verification discipline st
 
 Current state: **v3 mockups approved 2026-10-30.** The frontend is being ported on
 `integration/hud-v3` (local, not pushed) as tickets 24–29. Ticket 24 (console
-surface) is merged as `b598448`; tickets 25–29 are sliced and waiting.
+surface) is merged as `b598448`; ticket 25 (memory page) is merged as `d6df9de`;
+tickets 26–29 are sliced and waiting.
 
 ## Design pivot (2026-10-29)
 
@@ -37,15 +38,21 @@ Ticket files in `.scratch/thera/issues/` are the status truth.
 | Ticket | State |
 |---|---|
 | 24 — console surface | **merged** `b598448` (squash of `9e803fc`): tokens, shell, transcript turns + run cards, capped queue, Queue/Send composer, Alt+M/Stop interrupt end to end, 1280×860 window. Provider block, mic toggle and Memory/Settings rows deferred because their shell commands do not exist yet — each gap is named in the ticket. |
-| 25 — memory page | next |
-| 26 — settings + BYOK UI | queued |
+| 25 — memory page | **merged** `d6df9de` (squash of `4d29f3d`): backend-owned episode log (`episodes` command → `memory_frame` → `memory-event`), real rows only, derived outcome tags, unavailable vs empty as different states, skipped rows named, 200-row page with the full store total, machine profile card (no dead Rescan), live search + dialog. |
+| 26 — settings + BYOK UI | next |
 | 27 — BYOK backend (keys file 0600, env-wins) | queued |
 | 28 — first-run | queued |
 | 29 — chip window | queued |
 
-Verified at `b598448`: 110 node · 1039 pytest (1 environment skip) · 21 cargo ·
-mypy clean · `contracts.py` 0-line. Adversarial review returned FIX-FIRST; every
-fix was folded before the squash.
+Verified at `b598448` (ticket 24): 110 node · 1039 pytest (1 environment skip) ·
+21 cargo · mypy clean · `contracts.py` 0-line.
+
+Verified at `d6df9de` (ticket 25): 156 node · 1052 pytest (1 environment skip) ·
+23 cargo · mypy clean · `contracts.py` 0-line. Adversarial review returned
+REQUEST CHANGES on one honesty hole (a readable store whose rows could not be
+decoded rendered as "no episodes yet"); the fix separates `skipped` rows from a
+read failure and labels both, with backend + view-model + DOM tests. Every nit
+folded before the squash.
 
 ## Milestone 2 (tickets 21–23) — merged before the pivot
 
@@ -94,10 +101,11 @@ ticket files in `.scratch/thera/issues/` are status truth.
 
 ## Next actions
 
-1. **Ticket 25 (memory page)** — branch from `integration/hud-v3`; same
+1. **Ticket 26 (settings + BYOK UI)** — branch from `integration/hud-v3`; same
    per-ticket worktree, TDD, full-suite re-runs, adversarial review, one
-   implementer for fixes, cleanup after the squash.
-2. Then 26 (settings + BYOK UI), 27 (BYOK backend), 28 (first-run), 29 (chip).
+   implementer for fixes, cleanup after the squash. The Settings row appears
+   only when its page ships.
+2. Then 27 (BYOK backend), 28 (first-run), 29 (chip).
 3. Live-key probes once `DEEPGRAM_API_KEY` / `GROQ_API_KEY` land;
    `classifier_probe.py --provider groq` p50/p99, then ADR-0007
    Open→Accepted.
