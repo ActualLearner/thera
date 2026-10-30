@@ -24,7 +24,7 @@ use tauri_plugin_shell::ShellExt;
 use crate::hud;
 use crate::ipc::{
     parse_backend_frame, BackendCommand, BackendFrame, HudEvent, HudState, LineFramer,
-    CHAT_EVENT_CHANNEL, QUEUE_EVENT_CHANNEL,
+    CHAT_EVENT_CHANNEL, MEMORY_EVENT_CHANNEL, QUEUE_EVENT_CHANNEL,
 };
 
 /// Sidecar program name, without the target-triple suffix.
@@ -177,12 +177,13 @@ impl Inner {
         }
         eprintln!("[thera-backend] {line}");
         // The backend speaks JSON lines on stdout: HudEvents (frozen
-        // contract), (provisional) queue snapshots, and chat/audit records.
-        // Plain log lines go to the shell log only.
+        // contract), (provisional) queue snapshots, chat/audit records, and
+        // the ticket-25 memory frame. Plain log lines go to the shell log only.
         match parse_backend_frame(line) {
             Some(BackendFrame::Event(ev)) => hud::emit(&self.app, &ev),
             Some(BackendFrame::Queue(q)) => hud::emit_on(&self.app, QUEUE_EVENT_CHANNEL, &q),
             Some(BackendFrame::Chat(c)) => hud::emit_on(&self.app, CHAT_EVENT_CHANNEL, &c),
+            Some(BackendFrame::Memory(m)) => hud::emit_on(&self.app, MEMORY_EVENT_CHANNEL, &m),
             None => {}
         }
     }
@@ -549,6 +550,30 @@ pub fn hud_interrupt(app: AppHandle) -> Result<(), String> {
         }
         InvokeDecision::RejectNotRunning => {
             Err("Agent Backend is not running: interrupt not sent".into())
+        }
+    }
+}
+
+/// Tauri command: ask the Agent Backend for the Memory page's read-only
+/// episode page (ticket 25). Same guard as [`hud_invoke`]: with no supervisor
+/// or a dead sidecar the request is an honest error, never a silent success.
+/// The answer arrives as a `memory` frame on the `memory-event` channel; the
+/// HUD renders only what the backend actually stored.
+#[tauri::command]
+pub fn memory_episodes(app: AppHandle, limit: u32) -> Result<(), String> {
+    let sup = app.try_state::<Supervisor>();
+    let decision = invoke_guard(sup.is_some(), sup.as_ref().is_some_and(|s| s.status().running));
+    match decision {
+        InvokeDecision::Send => {
+            sup.expect("Send implies a supervisor")
+                .send_command(&BackendCommand::Episodes { limit });
+            Ok(())
+        }
+        InvokeDecision::RejectNoSupervisor => {
+            Err("no Agent Backend supervisor: memory query not sent".into())
+        }
+        InvokeDecision::RejectNotRunning => {
+            Err("Agent Backend is not running: memory query not sent".into())
         }
     }
 }

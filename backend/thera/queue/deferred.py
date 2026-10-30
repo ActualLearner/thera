@@ -536,6 +536,19 @@ class InterruptCommand:
 
 
 @dataclass(frozen=True)
+class EpisodesCommand:
+    """The Memory page's read-only store query (ticket 25):
+    ``{"type":"episodes","limit":N}``.
+
+    The backend owns ``episodes.db``; the HUD never reads SQLite itself. The
+    limit is bounded by the parser (1..1000) so a malformed line cannot ask
+    the backend to read an unbounded log.
+    """
+
+    limit: int
+
+
+@dataclass(frozen=True)
 class InvalidSidecarCommand:
     """A malformed/unknown command line; the caller logs it and moves on."""
 
@@ -547,6 +560,7 @@ SidecarCommand = (
     | InvokeGoalCommand
     | UtteranceCommand
     | InterruptCommand
+    | EpisodesCommand
     | InvalidSidecarCommand
 )
 
@@ -598,6 +612,13 @@ def parse_sidecar_command(line: object) -> SidecarCommand:
             return UtteranceCommand(transcript.strip())
         case "interrupt":
             return InterruptCommand()
+        case "episodes":
+            limit = payload.get("limit", 200)
+            if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+                return InvalidSidecarCommand(
+                    f"episodes needs a positive integer limit, got {limit!r}"
+                )
+            return EpisodesCommand(min(limit, 1000))
         case _:
             return InvalidSidecarCommand(f"unknown sidecar command {command_type!r}")
 
@@ -761,6 +782,11 @@ class DeferredQueue:
             case InterruptCommand():
                 return InvalidSidecarCommand(
                     "interrupt is not a queue command; it is dispatched by "
+                    "the composition entry"
+                )
+            case EpisodesCommand():
+                return InvalidSidecarCommand(
+                    "episodes is not a queue command; it is dispatched by "
                     "the composition entry"
                 )
             case InvalidSidecarCommand():

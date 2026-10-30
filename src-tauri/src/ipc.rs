@@ -59,6 +59,11 @@ pub enum BackendCommand {
     /// The backend's AbortToken stops the in-flight step and the turn ends
     /// `stopped`; its deferred-queue drain then runs the first queued goal.
     Interrupt,
+    /// Ask the backend for the Memory page's read-only episode page
+    /// (ticket 25). The backend owns `episodes.db`; the HUD never opens
+    /// SQLite itself. The answer comes back as a [`MemoryFrame`] on the
+    /// `memory-event` channel, not as this command's return value.
+    Episodes { limit: u32 },
 }
 
 /// The other side of [`HudEvent`]: goals currently sitting in the Deferred
@@ -93,6 +98,18 @@ pub struct ChatFrame {
     pub chat: serde_json::Value,
 }
 
+/// A memory frame: `{"memory": {...}}` (ticket 25).
+///
+/// Like [`ChatFrame`], the payload schema is owned by the backend
+/// (`backend/thera/composition.py` `memory_frame`) and validated by
+/// `src/hud/memory-view.js`. The shell relays it opaquely: mirroring the
+/// row/store/machine shape in Rust would be a second hand-transcribed schema
+/// that could silently drop a field the backend adds later (A8).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryFrame {
+    pub memory: serde_json::Value,
+}
+
 /// Any single JSON line the Agent Backend may put on stdout.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -100,6 +117,7 @@ pub enum BackendFrame {
     Event(HudEvent),
     Queue(QueueSnapshot),
     Chat(ChatFrame),
+    Memory(MemoryFrame),
 }
 
 /// Name of the Tauri event channel carrying [`QueueSnapshot`]s to the HUD
@@ -108,6 +126,10 @@ pub const QUEUE_EVENT_CHANNEL: &str = "queue-event";
 
 /// Name of the Tauri event channel carrying [`ChatFrame`]s to the HUD chat.
 pub const CHAT_EVENT_CHANNEL: &str = "chat-event";
+
+/// Name of the Tauri event channel carrying [`MemoryFrame`]s to the HUD
+/// Memory page.
+pub const MEMORY_EVENT_CHANNEL: &str = "memory-event";
 
 /// Best-effort parse of one backend stdout line into a [`BackendFrame`].
 ///
@@ -121,6 +143,7 @@ pub fn parse_backend_frame(line: &str) -> Option<BackendFrame> {
         Ok(frame @ BackendFrame::Event(_)) => Some(frame),
         Ok(frame @ BackendFrame::Queue(_)) => Some(frame),
         Ok(frame @ BackendFrame::Chat(_)) => Some(frame),
+        Ok(frame @ BackendFrame::Memory(_)) => Some(frame),
         Err(_) => None,
     }
 }
@@ -342,6 +365,40 @@ mod tests {
         assert_eq!(json, "{\"type\":\"interrupt\"}");
         let back: BackendCommand = serde_json::from_str(&json).unwrap();
         assert_eq!(back, cmd);
+    }
+
+    #[test]
+    fn an_episodes_command_serializes_to_the_backend_stdin_shape() {
+        // Mirrors parse_sidecar_command's `episodes` case (ticket 25):
+        // backend/thera/queue/deferred.py accepts `{"type":"episodes",
+        // "limit":N}` with a positive integer limit.
+        let cmd = BackendCommand::Episodes { limit: 50 };
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert_eq!(json, "{\"type\":\"episodes\",\"limit\":50}");
+        let back: BackendCommand = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, cmd);
+    }
+
+    #[test]
+    fn a_memory_frame_line_parses_and_keeps_the_payload() {
+        let frame = parse_backend_frame(
+            "{\"memory\":{\"episodes\":[{\"timestamp\":1.5,\"transcript\":\"open Firefox\"}],\"total\":1,\"store\":{\"readable\":true,\"count\":1},\"machine\":null}}",
+        )
+        .unwrap();
+        match frame {
+            BackendFrame::Memory(memory) => {
+                assert_eq!(memory.memory["total"], 1);
+                assert_eq!(memory.memory["episodes"][0]["transcript"], "open Firefox");
+                assert_eq!(memory.memory["store"]["readable"], true);
+            }
+            _ => panic!("expected memory frame"),
+        }
+        // An empty-store memory frame is still a memory frame (never a
+        // HudEvent or a queue snapshot).
+        assert!(matches!(
+            parse_backend_frame("{\"memory\":{\"episodes\":[],\"total\":0}}"),
+            Some(BackendFrame::Memory(_))
+        ));
     }
 
     #[test]

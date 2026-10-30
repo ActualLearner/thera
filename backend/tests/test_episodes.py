@@ -7,6 +7,7 @@ no test touches the real ``~/.thera``.
 
 from __future__ import annotations
 
+import sqlite3
 import threading
 from typing import Callable
 
@@ -549,3 +550,82 @@ class TestDefaultScheduler:
 
         injected = _store(tmp_path, schedule_async=lambda run: run())
         assert injected._schedule_async is not EpisodeStore._default_schedule_async
+
+
+class TestStoreStats:
+    """Ticket 25: the Memory page needs real store facts, never guesses."""
+
+    def test_stats_reports_path_bytes_count_and_readability(self, tmp_path):
+        store = _store(tmp_path)
+
+        empty = store.stats()
+        assert empty["path"].endswith("episodes.db")
+        assert empty["readable"] is True
+        assert empty["count"] == 0
+        assert empty["bytes"] is not None and empty["bytes"] > 0
+
+        store.append(_episode("open the file"))
+        store.flush_live_window()
+
+        filled = store.stats()
+        assert filled["readable"] is True
+        assert filled["count"] == 1
+        assert filled["bytes"] >= empty["bytes"]
+
+    def test_a_corrupt_store_reports_unreadable_instead_of_zero(self, tmp_path):
+        db = tmp_path / "memory" / "episodes.db"
+        db.parent.mkdir(parents=True, exist_ok=True)
+        db.write_bytes(b"this is not a sqlite database\n" * 4)
+
+        store = EpisodeStore(path=db, clock=FakeClock())
+        stats = store.stats()
+
+        assert stats["readable"] is False
+        assert stats["count"] is None
+        assert stats["reason"]
+
+
+class TestRecentPage:
+    """Ticket 25 review: a readable store whose rows cannot be decoded is
+    labelled, never folded into a fabricated empty log."""
+
+    def test_recent_page_counts_rows_it_cannot_reconstruct(self, tmp_path):
+        store = _store(tmp_path)
+        store.append(_episode("good turn"))
+        store.flush_live_window()
+        assert store.stats()["count"] == 1
+
+        # Damage the row the store itself wrote. The store never writes
+        # UPDATE; an external writer (or a broken version of it) could have.
+        conn = store._conn
+        conn.execute("UPDATE episodes SET sequence_json = '{not json'")
+        conn.commit()
+
+        episodes, skipped = store.recent_page()
+        assert episodes == []
+        assert skipped == 1
+        assert store.recent() == [], "recent() is the page's rows, unchanged"
+
+    def test_a_mid_read_failure_is_none_never_zero(self, tmp_path):
+        store = _store(tmp_path)
+        store.append(_episode("mid read failure"))
+        store.flush_live_window()
+
+        class MidReadFailure:
+            """A handle whose query dies part-way through the read."""
+
+            @staticmethod
+            def execute(*_args, **_kwargs):
+                raise sqlite3.Error("disk I/O error")
+
+        store._conn = MidReadFailure()  # type: ignore[assignment]
+
+        episodes, skipped = store.recent_page()
+        assert episodes == []
+        assert skipped is None
+
+    def test_a_non_positive_limit_is_an_empty_page_with_no_skips(self, tmp_path):
+        store = _store(tmp_path)
+        store.append(_episode("limit zero"))
+        store.flush_live_window()
+        assert store.recent_page(0) == ([], 0)

@@ -19,8 +19,16 @@ from typing import Any
 
 from thera.classifier.groq_client import GroqClassifierClient
 from thera.classifier.jev_client import JevClassifierClient
-from thera.composition import Composition, CompositionApp, ProviderSeams, boot
-from thera.contracts import InterruptLabel
+from thera.composition import (
+    Composition,
+    CompositionApp,
+    EpisodesListed,
+    EpisodesUnavailable,
+    ProviderSeams,
+    boot,
+    memory_frame,
+)
+from thera.contracts import ActionSequence, Episode, InterruptLabel, Step, StepResult
 from thera.execution.executor import Executor
 from thera.execution.linux import LinuxController
 from thera.interrupts.barge_in import BargeInController, Ignore
@@ -682,3 +690,205 @@ def test_frame_writer_dead_transport_degrades_to_stderr_never_raises(capsys):
     assert "stdout frame write failed: stdout closed mid-stream" in captured
     # Missing note prefix check: the default error sink labels the backend voice.
     assert captured.startswith("[thera-backend]")
+
+
+# ---------------------------------------------------------------------------
+# Ticket 25: the Memory page's read-only episode query
+# ---------------------------------------------------------------------------
+
+
+def _persist_episode(
+    store,
+    transcript: str,
+    *,
+    timestamp: float = 1_700_000_000.0,
+    steps: int = 2,
+    failed_at: int | None = None,
+) -> None:
+    seq = ActionSequence(
+        steps=[
+            Step(tool="bash", args={"command": f"echo {i}"}) for i in range(steps)
+        ],
+        confidence=0.9,
+        rationale="because the user asked",
+    )
+    results = [
+        StepResult(
+            step=seq.steps[i],
+            exit_code=1 if i == failed_at else 0,
+            stdout="",
+            stderr="boom" if i == failed_at else "",
+            reason="command failed" if i == failed_at else None,
+        )
+        for i in range(steps)
+    ]
+    store.append(
+        Episode(
+            timestamp=timestamp,
+            transcript=transcript,
+            action_sequence=seq,
+            results=results,
+        )
+    )
+    store.flush_live_window()
+
+
+def _memory_frames(booted: Booted) -> list[dict[str, Any]]:
+    return [
+        frame["memory"] for frame in map(json.loads, booted.lines) if "memory" in frame
+    ]
+
+
+def test_the_episodes_command_emits_real_rows_and_machine_facts(tmp_path):
+    """Ticket 25: the Memory page reads the real append-only store through the
+    backend; the frame carries rows, counts, store facts and machine facts."""
+    booted = _compose(tmp_path)
+    store = booted.composition.episode_store
+    _persist_episode(store, "open Firefox", steps=2)
+    _persist_episode(store, "email Sara", timestamp=1_700_000_060.0, steps=1, failed_at=0)
+
+    outcome = booted.composition.app.stdin_command('{"type":"episodes","limit":50}')
+
+    assert isinstance(outcome, EpisodesListed)
+    assert outcome.count == 2
+    assert outcome.readable is True
+
+    memory = _memory_frames(booted)[-1]
+    assert memory["total"] == 2
+    assert memory["store"]["readable"] is True
+    assert memory["store"]["count"] == 2
+    assert memory["store"]["path"].endswith("episodes.db")
+    assert memory["store"]["bytes"] > 0
+
+    newest, oldest = memory["episodes"]
+    assert newest["transcript"] == "email Sara"
+    assert newest["steps"] == [{"tool": "bash", "args": {"command": "echo 0"}}]
+    assert newest["results"][0]["ok"] is False
+    assert newest["results"][0]["reason"] == "command failed"
+    assert oldest["transcript"] == "open Firefox"
+    assert oldest["results"][1]["ok"] is True
+
+    # Machine facts come from the boot profile, not invented defaults.
+    assert memory["machine"]["session"] == "unknown"
+    assert memory["machine"]["apps"] == 0
+    assert memory["machine"]["path_binaries"] == 0
+    assert memory["machine"]["common_dirs"] == []
+
+
+def test_an_empty_store_lists_zero_rows_and_stays_readable(tmp_path):
+    booted = _compose(tmp_path)
+
+    outcome = booted.composition.app.stdin_command('{"type":"episodes"}')
+
+    assert isinstance(outcome, EpisodesListed)
+    assert outcome.count == 0
+    memory = _memory_frames(booted)[-1]
+    assert memory["episodes"] == []
+    assert memory["store"]["readable"] is True
+    assert memory["store"]["count"] == 0
+
+
+def test_an_unwired_store_is_labelled_unavailable_not_empty():
+    """The pure builder names the missing piece; it never pretends an absent
+    store is an empty one."""
+    frame, outcome = memory_frame(None, None, 50)
+
+    assert isinstance(outcome, EpisodesUnavailable)
+    assert outcome.reason
+    memory = frame["memory"]
+    assert memory["episodes"] == []
+    assert memory["total"] is None, "an absent store's count is unknown, not zero"
+    assert memory["skipped"] == 0
+    assert memory["store"]["readable"] is False
+    assert memory["store"]["reason"] == outcome.reason
+    assert memory["machine"] is None
+
+
+class _MidReadStore:
+    """A store whose stats read fine but whose page read dies mid-query."""
+
+    @staticmethod
+    def stats():
+        return {
+            "path": "/tmp/episodes.db",
+            "bytes": 12,
+            "count": 1,
+            "readable": True,
+            "reason": None,
+        }
+
+    @staticmethod
+    def recent_page(limit):
+        return [], None
+
+
+def test_a_mid_read_failure_is_a_read_failure_never_an_empty_page():
+    """Ticket 25 review: when the page read dies, the store facts flip to
+    unreadable with a reason and the count is preserved, not zeroed."""
+    frame, outcome = memory_frame(_MidReadStore(), None, 50)  # type: ignore[arg-type]
+
+    assert isinstance(outcome, EpisodesUnavailable)
+    memory = frame["memory"]
+    assert memory["store"]["readable"] is False
+    assert (
+        memory["store"]["reason"]
+        == "the episode store became unreadable while reading rows"
+    )
+    assert memory["episodes"] == []
+    assert memory["total"] == 1
+    assert memory["skipped"] == 0
+    assert memory["machine"] is None
+
+
+def _corrupt_one_sequence_json(store, transcript: str) -> None:
+    """Damage one stored row the way a broken writer would.
+
+    The store itself never writes UPDATE; a test-only external writer does.
+    """
+    conn = store._conn
+    conn.execute(
+        "UPDATE episodes SET sequence_json = '{not json' WHERE transcript = ?",
+        (transcript,),
+    )
+    conn.commit()
+
+
+def test_a_readable_store_with_no_decodable_rows_is_labelled_not_empty(tmp_path):
+    """Ticket 25 review: stats say the store holds an episode; when no row can
+    be decoded the frame must not read as "no episodes yet"."""
+    booted = _compose(tmp_path)
+    store = booted.composition.episode_store
+    _persist_episode(store, "open Firefox", steps=2)
+    _corrupt_one_sequence_json(store, "open Firefox")
+
+    outcome = booted.composition.app.stdin_command('{"type":"episodes","limit":50}')
+
+    assert isinstance(outcome, EpisodesUnavailable)
+    assert "1" in outcome.reason
+    assert "none could be read" in outcome.reason
+    memory = _memory_frames(booted)[-1]
+    assert memory["total"] == 1
+    assert memory["episodes"] == []
+    assert memory["skipped"] == 1
+    assert memory["store"]["readable"] is True, "the store is readable; the page is not"
+    assert memory["store"]["count"] == 1
+    assert memory["machine"]["home"] == str(Path.home())
+
+
+def test_a_page_with_some_unreadable_rows_reports_the_skip_count(tmp_path):
+    booted = _compose(tmp_path)
+    store = booted.composition.episode_store
+    _persist_episode(store, "open Firefox", steps=2, timestamp=1_700_000_000.0)
+    _persist_episode(store, "email Sara", steps=1, timestamp=1_700_000_060.0)
+    _corrupt_one_sequence_json(store, "open Firefox")
+
+    outcome = booted.composition.app.stdin_command('{"type":"episodes","limit":50}')
+
+    assert isinstance(outcome, EpisodesListed)
+    assert outcome.count == 1
+    assert outcome.skipped == 1
+    memory = _memory_frames(booted)[-1]
+    assert memory["total"] == 2
+    assert len(memory["episodes"]) == 1
+    assert memory["episodes"][0]["transcript"] == "email Sara"
+    assert memory["skipped"] == 1

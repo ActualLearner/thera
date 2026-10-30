@@ -25,6 +25,9 @@ from thera.audio.capture import (
 from thera.audio.endpointing import EndpointDecision, EndpointReason
 from thera.composition import (
     CompositionApp,
+    EpisodesListed,
+    EpisodesOutcome,
+    EpisodesUnavailable,
     InterruptRequested,
     TypedGoalDropped,
     TypedGoalQueued,
@@ -41,6 +44,7 @@ from thera.interrupts.barge_in import (
     decision_from_label,
 )
 from thera.queue.deferred import (
+    EpisodesCommand,
     InterruptCommand,
     InvalidSidecarCommand,
     InvokeGoalCommand,
@@ -182,8 +186,8 @@ def test_the_interrupt_decision_union_is_closed() -> None:
 
 
 def test_the_sidecar_command_union_is_closed() -> None:
-    """Exactly the five stdin commands; a new command line must parse into a
-    sixth variant (and be dispatched everywhere) or this fails."""
+    """Exactly the six stdin commands; a new command line must parse into a
+    seventh variant (and be dispatched everywhere) or this fails."""
 
     variants = set(get_type_hints(parse_sidecar_command)["return"].__args__)
     assert variants == {
@@ -191,6 +195,7 @@ def test_the_sidecar_command_union_is_closed() -> None:
         InvokeGoalCommand,
         UtteranceCommand,
         InterruptCommand,
+        EpisodesCommand,
         InvalidSidecarCommand,
     }
 
@@ -199,6 +204,7 @@ def test_the_sidecar_command_union_is_closed() -> None:
         InvokeGoalCommand("goal"),
         UtteranceCommand("stop"),
         InterruptCommand(),
+        EpisodesCommand(50),
         InvalidSidecarCommand("reason"),
     ):
         match command:
@@ -213,6 +219,9 @@ def test_the_sidecar_command_union_is_closed() -> None:
                 assert transcript
             case InterruptCommand():
                 role = "explicit interrupt"
+            case EpisodesCommand(limit=limit):
+                role = "memory read"
+                assert limit > 0
             case InvalidSidecarCommand():
                 role = "degraded"
             case _ as unreachable:
@@ -240,6 +249,7 @@ def test_the_typed_goal_outcome_surface_is_exhaustive() -> None:
         | set(get_args(TypedGoalOutcome))
         | {InterruptOutcome}
         | {InterruptRequested}
+        | set(get_args(EpisodesOutcome))
     )
 
     for outcome in (
@@ -256,6 +266,26 @@ def test_the_typed_goal_outcome_surface_is_exhaustive() -> None:
             case TypedGoalDropped():
                 role = "refused"
                 assert outcome.reason
+            case _ as unreachable:
+                assert_never(unreachable)
+        assert role
+
+
+def test_the_episodes_outcome_union_is_closed() -> None:
+    """Ticket 25: one memory read either lists real rows or names why it
+    cannot; both arms are dispatched here so a third arm fails first."""
+    assert set(get_args(EpisodesOutcome)) == {EpisodesListed, EpisodesUnavailable}
+    for outcome in (
+        EpisodesListed(count=2, readable=True),
+        EpisodesUnavailable(reason="episode store is not wired"),
+    ):
+        match outcome:
+            case EpisodesListed(count=count):
+                role = "rows listed"
+                assert count >= 0
+            case EpisodesUnavailable(reason=reason):
+                role = "labelled"
+                assert reason
             case _ as unreachable:
                 assert_never(unreachable)
         assert role

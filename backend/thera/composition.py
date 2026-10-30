@@ -96,6 +96,7 @@ from thera.queue.deferred import (
     CancelGoalCommand,
     DeferredQueue,
     Dropped,
+    EpisodesCommand,
     InterruptCommand,
     InvalidSidecarCommand,
     InvokeGoalCommand,
@@ -343,6 +344,177 @@ class InterruptRequested:
     reason: str | None = None
 
 
+@dataclass(frozen=True)
+class EpisodesListed:
+    """The Memory page's read succeeded.
+
+    ``count`` rows were emitted; ``skipped`` is how many rows in the fetched
+    page the store wrote but could not reconstruct (0 when every row decoded).
+    """
+
+    count: int
+    readable: bool
+    skipped: int = 0
+
+
+@dataclass(frozen=True)
+class EpisodesUnavailable:
+    """The Memory page's read could not happen; ``reason`` names the gap."""
+
+    reason: str
+
+
+EpisodesOutcome = EpisodesListed | EpisodesUnavailable
+
+
+def _machine_summary(profile: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Counts from the boot PC profile, or None when no profile was built.
+
+    Counts only — never a fabricated app or binary name. The Memory page
+    shows these as machine facts, not as anything Thera inferred.
+    """
+    if profile is None:
+        return None
+    desktop = profile.get("desktop_apps") or []
+    flatpak = profile.get("flatpak_apps") or []
+    path_binaries = profile.get("path_binaries") or []
+    common_dirs = profile.get("common_dirs") or []
+    return {
+        "session": profile.get("session_type") or "unknown",
+        "apps": len(desktop),
+        "flatpak": len(flatpak),
+        "path_binaries": len(path_binaries),
+        "common_dirs": list(common_dirs),
+        "generated_at": profile.get("generated_at"),
+        # The real home, so the HUD can shorten project paths without
+        # inventing a `~` for a directory it only guessed at.
+        "home": str(Path.home()),
+    }
+
+
+def _episode_frame(episode: Any) -> dict[str, Any]:
+    """One stored episode as the HUD sees it.
+
+    Only fields the store actually wrote are carried. ``ok`` is derived from
+    the recorded exit code and reason; the verdict itself is not stored, so
+    the HUD must not claim one.
+    """
+    sequence = episode.action_sequence
+    return {
+        "timestamp": episode.timestamp,
+        "transcript": episode.transcript,
+        "confidence": sequence.confidence,
+        "rationale": sequence.rationale,
+        "steps": [
+            {"tool": step.tool, "args": step.args} for step in sequence.steps
+        ],
+        "results": [
+            {
+                "tool": result.step.tool,
+                "args": result.step.args,
+                "exit_code": result.exit_code,
+                "reason": result.reason,
+                "ok": result.exit_code == 0 and result.reason is None,
+            }
+            for result in episode.results
+        ],
+    }
+
+
+def memory_frame(
+    store: EpisodeStore | None,
+    profile: dict[str, Any] | None,
+    limit: int,
+) -> tuple[dict[str, Any], EpisodesOutcome]:
+    """Build the Memory page frame and its honest outcome (ticket 25).
+
+    An absent or unreadable store is ``EpisodesUnavailable`` with a reason;
+    an empty-but-readable store is ``EpisodesListed(count=0)``; and a readable
+    store none of whose fetched rows can be decoded is also
+    ``EpisodesUnavailable`` — ``total`` still says the store holds episodes,
+    so the page must never read as "no episodes yet". ``skipped`` carries the
+    per-page decode-failure count; an absent or unreadable store reports 0,
+    because no page was read at all.
+    """
+    machine = _machine_summary(profile)
+    if store is None:
+        reason = "episode store is not wired"
+        return (
+            {
+                "memory": {
+                    "store": {
+                        "path": None,
+                        "bytes": None,
+                        "count": None,
+                        "readable": False,
+                        "reason": reason,
+                    },
+                    "episodes": [],
+                    "total": None,
+                    "skipped": 0,
+                    "machine": machine,
+                }
+            },
+            EpisodesUnavailable(reason),
+        )
+
+    stats = store.stats()
+    readable = bool(stats.get("readable"))
+    if not readable:
+        return (
+            {
+                "memory": {
+                    "store": stats,
+                    "episodes": [],
+                    "total": None,
+                    "skipped": 0,
+                    "machine": machine,
+                }
+            },
+            EpisodesUnavailable(
+                str(stats.get("reason") or "episode store unreadable")
+            ),
+        )
+
+    episodes, skipped = store.recent_page(limit)
+    raw_count = stats.get("count")
+    total: int | None = raw_count if isinstance(raw_count, int) else None
+    if skipped is None:
+        # The page read itself failed. The store facts flip to unreadable with
+        # a reason; the row count is preserved, never zeroed.
+        facts = dict(stats)
+        facts["readable"] = False
+        facts["reason"] = "the episode store became unreadable while reading rows"
+        return (
+            {
+                "memory": {
+                    "store": facts,
+                    "episodes": [],
+                    "total": total,
+                    "skipped": 0,
+                    "machine": machine,
+                }
+            },
+            EpisodesUnavailable(str(facts["reason"])),
+        )
+
+    frame: dict[str, Any] = {
+        "memory": {
+            "store": stats,
+            "episodes": [_episode_frame(episode) for episode in episodes],
+            "total": total,
+            "skipped": skipped,
+            "machine": machine,
+        }
+    }
+    if total is not None and total > 0 and not episodes:
+        # The store is readable and says it holds episodes, yet no fetched row
+        # could be reconstructed: the page is not, and says so by name.
+        reason = f"the episode store reports {total} episode(s), but none could be read"
+        return frame, EpisodesUnavailable(reason)
+    return frame, EpisodesListed(count=len(episodes), readable=True, skipped=skipped)
+
+
 def _spawn_daemon_thread(run: Callable[[], None]) -> None:
     threading.Thread(target=run, name="thera-typed-goal", daemon=True).start()
 
@@ -372,11 +544,17 @@ class CompositionApp:
         queue: DeferredQueue,
         spawn_thread: Callable[[Callable[[], None]], None] | None = None,
         abort_token: AbortToken | None = None,
+        episode_store: EpisodeStore | None = None,
+        pc_profile: dict[str, Any] | None = None,
+        memory_emit: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self._pipeline = pipeline
         self._barge_in = barge_in
         self._queue = queue
         self._abort_token = abort_token
+        self._episode_store = episode_store
+        self._pc_profile = pc_profile
+        self._memory_emit = memory_emit
         self._spawn_thread = (
             spawn_thread if spawn_thread is not None else _spawn_daemon_thread
         )
@@ -419,6 +597,20 @@ class CompositionApp:
             )
         return InterruptRequested(killed_step=self._abort_token.request())
 
+    def episodes(self, limit: int) -> EpisodesOutcome:
+        """Read the real append-only store for the Memory page (ticket 25).
+
+        The backend owns ``episodes.db``; the HUD never opens SQLite. The
+        frame carries only rows the store actually wrote plus store/machine
+        facts. An absent store or an unwired sink is ``EpisodesUnavailable``
+        with a reason — never an empty list that would read as "no episodes".
+        """
+        if self._memory_emit is None:
+            return EpisodesUnavailable("no memory frame sink wired")
+        frame, outcome = memory_frame(self._episode_store, self._pc_profile, limit)
+        self._memory_emit(frame)
+        return outcome
+
     def voice_turn(self, source: MicAudioSource) -> PipelineResult:
         """One endpointed voice turn, serialized with typed turns.
 
@@ -438,6 +630,7 @@ class CompositionApp:
         | TypedGoalOutcome
         | InterruptOutcome
         | InterruptRequested
+        | EpisodesOutcome
     ):
         """One sidecar stdin line; malformed lines degrade with a reason,
         never raise.
@@ -458,6 +651,8 @@ class CompositionApp:
                 return self.utterance(transcript)
             case InterruptCommand():
                 return self.interrupt()
+            case EpisodesCommand(limit=limit):
+                return self.episodes(limit)
             case InvalidSidecarCommand():
                 return command
             case _ as unreachable:
@@ -710,6 +905,9 @@ def boot(
         queue=queue,
         spawn_thread=seams.spawn_thread,
         abort_token=abort_token,
+        episode_store=episode_store,
+        pc_profile=pc_profile,
+        memory_emit=wire.write_frame,
     )
 
     # 9. Voice capture (ticket 19): strictly behind the settings flag (default
