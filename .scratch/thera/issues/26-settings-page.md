@@ -1,7 +1,8 @@
 # 26: Settings — the truth, with BYOK
 
-**Status:** backlog — after 24
-**Blocked by:** 24 (shell + tokens); BYOK key store (27) for the Connect path
+**Status:** next
+**Blocked by:** 24 (shell + tokens) — done; BYOK key store (27) for the
+Connect path — done (`eabbb30`, `keys` frame + hot-swap)
 **Source:** approved `docs/design/mockups/settings.html`, README §4 Settings + Keys.
 
 ## What to build

@@ -1,6 +1,6 @@
 # 27: BYOK — per-leg key store, precedence, probe
 
-**Status:** backlog — parallel with 26
+**Status:** merged `eabbb30` (squash of `2bccca5`) — see What shipped below
 **Blocked by:** none
 **Source:** approved BYOK design in `docs/design/README.md` § Keys.
 

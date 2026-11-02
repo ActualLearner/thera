@@ -7,7 +7,8 @@ The deadline is gone; the honesty rules and the merge/verification discipline st
 Current state: **v3 mockups approved 2026-10-30.** The frontend is being ported on
 `integration/hud-v3` (local, not pushed) as tickets 24–29. Ticket 24 (console
 surface) is merged as `b598448`; ticket 25 (memory page) is merged as `d6df9de`;
-tickets 26–29 are sliced and waiting.
+ticket 27 (BYOK key store) is merged as `eabbb30` (built first because ticket 26's
+Connect path depends on it). Ticket 26 (Settings + BYOK UI) is next; 28–29 follow.
 
 ## Design pivot (2026-10-29)
 
@@ -40,7 +41,7 @@ Ticket files in `.scratch/thera/issues/` are the status truth.
 | 24 — console surface | **merged** `b598448` (squash of `9e803fc`): tokens, shell, transcript turns + run cards, capped queue, Queue/Send composer, Alt+M/Stop interrupt end to end, 1280×860 window. Provider block, mic toggle and Memory/Settings rows deferred because their shell commands do not exist yet — each gap is named in the ticket. |
 | 25 — memory page | **merged** `d6df9de` (squash of `4d29f3d`): backend-owned episode log (`episodes` command → `memory_frame` → `memory-event`), real rows only, derived outcome tags, unavailable vs empty as different states, skipped rows named, 200-row page with the full store total, machine profile card (no dead Rescan), live search + dialog. |
 | 26 — settings + BYOK UI | next |
-| 27 — BYOK backend (keys file 0600, env-wins) | queued |
+| 27 — BYOK backend (keys file 0600, env-wins) | **merged** `eabbb30` (squash of `2bccca5`): `thera.keys` store/resolve/probe, boot resolution for all three legs, `keys_*` sidecar commands → `keys` frame (`keys-event`) with path/store/source/mask/last-probe and separate legs-up `count` + file `stored` count; a successful set/remove hot-swaps the live STT, planner, endpointing accelerator and barge-in classifier (next turn, no restart); failed/no-op writes swap nothing; key changes and in-flight probes cannot leave a stale `ok`; Rust `SecretKey` redacts Debug and the four Tauri commands sit behind the shared guard. |
 | 28 — first-run | queued |
 | 29 — chip window | queued |
 
@@ -53,6 +54,14 @@ REQUEST CHANGES on one honesty hole (a readable store whose rows could not be
 decoded rendered as "no episodes yet"); the fix separates `skipped` rows from a
 read failure and labels both, with backend + view-model + DOM tests. Every nit
 folded before the squash.
+
+Verified at `eabbb30` (ticket 27): 156 node · 1132 pytest (1 environment skip,
+`test_capture.py:408`) · 29 cargo · mypy clean · `contracts.py` 0-line. Driver
+review before merge found and fixed: stale probe green after a key replace
+(now invalidated on change and discarded if the probe finishes after a swap),
+`KeysChanged` claiming a change on a refused write, an in-flight probe race,
+the post-replace chmod false-negative, endpointing left on the old classifier,
+and a stray `uv.lock` swept in by `git add -A` (removed before the squash).
 
 ## Milestone 2 (tickets 21–23) — merged before the pivot
 
@@ -103,9 +112,10 @@ ticket files in `.scratch/thera/issues/` are status truth.
 
 1. **Ticket 26 (settings + BYOK UI)** — branch from `integration/hud-v3`; same
    per-ticket worktree, TDD, full-suite re-runs, adversarial review, one
-   implementer for fixes, cleanup after the squash. The Settings row appears
-   only when its page ships.
-2. Then 27 (BYOK backend), 28 (first-run), 29 (chip).
+   implementer for fixes, cleanup after the squash. It must add the settings
+   read/write sidecar commands (none exist yet) and consume the ticket-27
+   `keys` frame; the Settings row appears only when its page ships.
+2. Then 28 (first-run), 29 (chip).
 3. Live-key probes once `DEEPGRAM_API_KEY` / `GROQ_API_KEY` land;
    `classifier_probe.py --provider groq` p50/p99, then ADR-0007
    Open→Accepted.
@@ -137,6 +147,7 @@ ticket files in `.scratch/thera/issues/` are status truth.
   once PortAudio imports; it executes in CI.
 - GUI: launch `PATH="$HOME/.cargo/bin:$PATH" npm run tauri dev` (stale rust
   1.75 at `~/.local/bin` shadows rustup 1.99.1) with `PORT=5173 npm run serve &`.
-- Keys are **env-only** (`.env.example` documents all of them as of
-  07dffb6 — no loader despite the example).
+- Keys are **env or `~/.thera/keys.json`** (ticket 27): env wins, the file is
+  `0600`/atomic, and there is still no `.env` loader despite
+  `.env.example` (as of 07dffb6).
 - Keep shell one-liners simple (no chained functions/parens).
