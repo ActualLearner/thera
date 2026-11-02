@@ -177,6 +177,7 @@ def _voice_boot(
         settings_path,
         episodes_path=tmp_path / "memory" / "episodes.db",
         profile_path=tmp_path / "pc_profile.json",
+        keys_path=tmp_path / "keys.json",
         classifier_api_key="test-classifier-key",
         tier1_api_key="test-tier1-key",
         seams=ProviderSeams(

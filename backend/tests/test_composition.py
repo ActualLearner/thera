@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, cast
 
 from thera.classifier.groq_client import GroqClassifierClient
 from thera.classifier.jev_client import JevClassifierClient
@@ -24,6 +25,10 @@ from thera.composition import (
     CompositionApp,
     EpisodesListed,
     EpisodesUnavailable,
+    KeysChanged,
+    KeysListed,
+    KeysProbeStarted,
+    KeysUnavailable,
     ProviderSeams,
     boot,
     memory_frame,
@@ -31,10 +36,13 @@ from thera.composition import (
 from thera.contracts import ActionSequence, Episode, InterruptLabel, Step, StepResult
 from thera.execution.executor import Executor
 from thera.execution.linux import LinuxController
+from thera.execution.pipeline import Pipeline
 from thera.interrupts.barge_in import BargeInController, Ignore
+from thera.keys import KeyLeg, KeyStore, ProbeResult
 from thera.memory.episodes import EpisodeStore
 from thera.memory.search import MemorySearchService
 from thera.planning.tier1 import Tier1Planner
+from thera.queue.deferred import DeferredQueue
 from thera.settings import SettingsStatus, SettingsStore
 from tests.composition_fakes import (
     FakeHttpClient,
@@ -82,6 +90,7 @@ def _compose(
         _settings_file(tmp_path, settings),
         episodes_path=tmp_path / "memory" / "episodes.db",
         profile_path=tmp_path / "pc_profile.json",
+        keys_path=tmp_path / "keys.json",
         classifier_api_key="" if no_classifier_key else "test-classifier-key",
         tier1_api_key="" if no_tier1_key else "test-tier1-key",
         seams=ProviderSeams(
@@ -536,6 +545,7 @@ def test_typesafe_key_still_takes_the_primary_leg(tmp_path, monkeypatch):
         _settings_file(tmp_path),
         episodes_path=tmp_path / "memory" / "episodes.db",
         profile_path=tmp_path / "pc_profile.json",
+        keys_path=tmp_path / "keys.json",
         classifier_api_key="test-classifier-key",
         tier1_api_key="test-tier1-key",
         groq_api_key="test-groq-key",
@@ -568,6 +578,7 @@ def test_no_typesafe_key_selects_the_groq_fallback_and_boots_openly(tmp_path, mo
         _settings_file(tmp_path),
         episodes_path=tmp_path / "memory" / "episodes.db",
         profile_path=tmp_path / "pc_profile.json",
+        keys_path=tmp_path / "keys.json",
         classifier_api_key=None,
         tier1_api_key="test-tier1-key",
         groq_api_key="test-groq-key",
@@ -604,6 +615,7 @@ def test_env_only_groq_key_selects_the_fallback(tmp_path, monkeypatch):
         _settings_file(tmp_path),
         episodes_path=tmp_path / "memory" / "episodes.db",
         profile_path=tmp_path / "pc_profile.json",
+        keys_path=tmp_path / "keys.json",
         tier1_api_key="test-tier1-key",
         seams=ProviderSeams(
             classifier_http=FakeHttpClient(groq_verdict_reply("enqueue", True)),
@@ -627,6 +639,7 @@ def test_neither_key_keeps_the_degraded_floor_identical(tmp_path, monkeypatch):
         _settings_file(tmp_path),
         episodes_path=tmp_path / "memory" / "episodes.db",
         profile_path=tmp_path / "pc_profile.json",
+        keys_path=tmp_path / "keys.json",
         classifier_api_key="",
         tier1_api_key="test-tier1-key",
         groq_api_key="",
@@ -660,6 +673,7 @@ def test_explicit_empty_typesafe_key_pins_the_floor_even_with_a_groq_key(
         _settings_file(tmp_path),
         episodes_path=tmp_path / "memory" / "episodes.db",
         profile_path=tmp_path / "pc_profile.json",
+        keys_path=tmp_path / "keys.json",
         classifier_api_key="",
         tier1_api_key="test-tier1-key",
         seams=ProviderSeams(
@@ -892,3 +906,665 @@ def test_a_page_with_some_unreadable_rows_reports_the_skip_count(tmp_path):
     assert len(memory["episodes"]) == 1
     assert memory["episodes"][0]["transcript"] == "email Sara"
     assert memory["skipped"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Ticket 27: the BYOK keys surface
+# ---------------------------------------------------------------------------
+
+
+def _keys_frames(booted: Booted) -> list[dict[str, Any]]:
+    return [
+        frame["keys"] for frame in map(json.loads, booted.lines) if "keys" in frame
+    ]
+
+
+def _clear_key_env(monkeypatch) -> None:
+    for name in ("DEEPGRAM_API_KEY", "GROQ_API_KEY", "NEBIUS_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def _write_keys_file(path: Path, payload: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    os.chmod(path, 0o600)
+
+
+def _keys_boot(
+    tmp_path: Path,
+    *,
+    additive_keys: dict[str, str] | None = None,
+    classifier_api_key: str | None = "test-classifier-key",
+    tier1_api_key: str | None = "test-tier1-key",
+    groq_api_key: str | None = None,
+    spawn=None,
+    key_probe=None,
+    tier1_replies: list | None = None,
+    classifier_replies: list | None = None,
+    stt=None,
+) -> Booted:
+    keys_path = tmp_path / "keys.json"
+    if additive_keys is not None:
+        _write_keys_file(keys_path, additive_keys)
+    tier1 = FakeHttpClient(*(tier1_replies or []))
+    interrupt_classifier = FakeHttpClient(*(classifier_replies or []))
+    lines: list[str] = []
+
+    def spawn_recorder(target: Callable[[], None]) -> None:
+        # Synchronous: the probe completes before stdin_command returns.
+        target()
+
+    composed = boot(
+        _settings_file(tmp_path),
+        episodes_path=tmp_path / "memory" / "episodes.db",
+        profile_path=tmp_path / "pc_profile.json",
+        keys_path=keys_path,
+        classifier_api_key=classifier_api_key,
+        tier1_api_key=tier1_api_key,
+        groq_api_key=groq_api_key,
+        seams=ProviderSeams(
+            tier1_http=tier1,
+            classifier_http=interrupt_classifier,
+            controller_runner=GatedRunner(),
+            profile_builder=canned_profile_factory(),
+            memory_snapshot=lambda: None,
+            frame_write=lines.append,
+            spawn_thread=spawn if spawn is not None else spawn_recorder,
+            key_probe=key_probe,
+            stt=stt,
+        ),
+    )
+    return Booted(
+        composition=composed,
+        lines=lines,
+        tier1=tier1,
+        interrupt_classifier=interrupt_classifier,
+    )
+
+
+def test_keys_status_frame_carries_sources_masks_and_counts(tmp_path, monkeypatch):
+    """The wire shape the Settings page consumes: per-leg source, masked key,
+    store facts — never full key material."""
+    _clear_key_env(monkeypatch)
+    monkeypatch.setenv("GROQ_API_KEY", "sample-env-groq-key1")
+    booted = _keys_boot(tmp_path, additive_keys={"stt": "sample-stt-key7f2a"})
+    app = booted.composition.app
+
+    outcome = app.stdin_command('{"type":"keys_status"}')
+
+    assert isinstance(outcome, KeysListed)
+    assert outcome.count == 2
+    keys = _keys_frames(booted)[-1]
+    assert keys["path"] == str(tmp_path / "keys.json")
+    assert keys["store"] == {"status": "ok", "reason": None, "mode": "0600"}
+    assert [leg["leg"] for leg in keys["legs"]] == [
+        "stt",
+        "classifier",
+        "planner",
+    ]
+    stt, classifier, planner = keys["legs"]
+    assert stt == {
+        "leg": "stt",
+        "provider": "Deepgram",
+        "env": "DEEPGRAM_API_KEY",
+        "present": True,
+        "masked": "••••••••7f2a",
+        "source": "key file",
+        "last_probe": None,
+    }
+    assert classifier == {
+        "leg": "classifier",
+        "provider": "Groq",
+        "env": "GROQ_API_KEY",
+        "present": True,
+        "masked": "••••••••key1",
+        "source": "environment",
+        "last_probe": None,
+    }
+    assert planner == {
+        "leg": "planner",
+        "provider": "Nebius Token Factory",
+        "env": "NEBIUS_API_KEY",
+        "present": False,
+        "masked": None,
+        "source": "absent",
+        "last_probe": None,
+    }
+    assert keys["count"] == 2
+    # The file holds one key (stt); the classifier is env-only, so the Data
+    # block's "N stored" must say 1 even though two legs are up.
+    assert keys["stored"] == 1
+    # No leg's full key travels the wire — the mask is the only rendering.
+    all_json = json.dumps(booted.lines)
+    assert "sample-stt-key7f2a" not in all_json
+    assert "sample-env-groq-key1" not in all_json
+
+
+def test_keys_set_and_remove_update_the_frame_and_the_file(tmp_path, monkeypatch):
+    """`keys_set` writes the real file at 0600 and answers with the frame;
+    `keys_remove` drops the leg and the count follows."""
+    _clear_key_env(monkeypatch)
+    booted = _keys_boot(tmp_path, additive_keys={"classifier": "sample-keep-keybbbb"})
+    app = booted.composition.app
+
+    outcome = app.stdin_command(
+        '{"type":"keys_set","leg":"planner","key":"sample-new-key9a1b"}'
+    )
+
+    assert isinstance(outcome, KeysChanged)
+    assert outcome.leg.value == "planner"
+    assert outcome.present is True
+    assert outcome.reason is None
+    keys = _keys_frames(booted)[-1]
+    by_leg = {leg["leg"]: leg for leg in keys["legs"]}
+    assert by_leg["planner"]["present"] is True
+    assert by_leg["planner"]["source"] == "key file"
+    assert by_leg["planner"]["masked"] == "••••••••9a1b"
+    assert keys["count"] == 2
+    import stat
+
+    path = tmp_path / "keys.json"
+    assert format(stat.S_IMODE(path.stat().st_mode), "04o") == "0600"
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "classifier": "sample-keep-keybbbb",
+        "planner": "sample-new-key9a1b",
+    }
+    assert "sample-new-key9a1b" not in json.dumps(_keys_frames(booted))
+
+    removed = app.stdin_command('{"type":"keys_remove","leg":"planner"}')
+    assert isinstance(removed, KeysChanged)
+    assert removed.present is False
+    keys = _keys_frames(booted)[-1]
+    assert {leg["leg"]: leg["present"] for leg in keys["legs"]} == {
+        "stt": False,
+        "classifier": True,
+        "planner": False,
+    }
+    assert keys["count"] == 1
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "classifier": "sample-keep-keybbbb"
+    }
+
+
+def test_keys_probe_runs_off_the_stdin_loop_and_travels_in_the_frame(
+    tmp_path, monkeypatch
+):
+    """The probe runs on the spawn seam (synchronously in this test), the
+    result lands in the frame in-process, and no network is touched."""
+    _clear_key_env(monkeypatch)
+    probed: list[tuple[str, str]] = []
+
+    def stub_probe(leg, key):
+        probed.append((leg.value, key))
+        return ProbeResult(status="rejected", at=42.0, detail="HTTP 401: bad token")
+
+    spawn_record: list[Callable[[], None]] = []
+
+    def synchronous_spawn(target: Callable[[], None]) -> None:
+        spawn_record.append(target)
+        target()
+
+    booted = _keys_boot(
+        tmp_path,
+        additive_keys={"planner": "sample-nebius-token33"},
+        spawn=synchronous_spawn,
+        key_probe=stub_probe,
+    )
+    app = booted.composition.app
+
+    outcome = app.stdin_command('{"type":"keys_probe","leg":"planner"}')
+
+    assert isinstance(outcome, KeysProbeStarted)
+    assert outcome.leg.value == "planner"
+    assert spawn_record, "the probe ran on the spawn seam, not the stdin loop"
+    assert probed == [("planner", "sample-nebius-token33")]
+
+    keys = _keys_frames(booted)[-1]
+    planner = keys["legs"][2]
+    assert planner["last_probe"] == {
+        "status": "rejected",
+        "at": 42.0,
+        "detail": "HTTP 401: bad token",
+    }
+    # The un-probed legs carry no timestamp sovereignty: null, never stale.
+    assert keys["legs"][0]["last_probe"] is None
+    assert keys["legs"][1]["last_probe"] is None
+    assert "sample-nebius-token33" not in json.dumps(_keys_frames(booted))
+
+
+def test_keys_probe_with_an_absent_leg_runs_no_probe(
+    tmp_path, monkeypatch
+):
+    """Nothing is probed with no key on the leg: last_probe stays null, the
+    frame still describes the honest absence."""
+    _clear_key_env(monkeypatch)
+    probed: list[tuple[str, str]] = []
+
+    def never_called(leg, key):
+        probed.append((leg.value, key))
+        raise AssertionError("no probe should run with no resolved key")
+
+    booted = _keys_boot(tmp_path, key_probe=never_called)
+
+    outcome = booted.composition.app.stdin_command(
+        '{"type":"keys_probe","leg":"stt"}'
+    )
+
+    assert isinstance(outcome, KeysProbeStarted)
+    assert probed == []
+    keys = _keys_frames(booted)[-1]
+    assert keys["legs"][0]["last_probe"] is None
+    assert keys["legs"][0]["source"] == "absent"
+
+
+def test_keys_commands_without_a_wired_sink_degrade_honestly(tmp_path):
+    """Same labelled pattern as the Memory page: with no sink the keys
+    commands do nothing and say why."""
+    from thera.composition import CompositionApp
+
+    app = CompositionApp(
+        pipeline=cast(Pipeline, object()),
+        barge_in=cast(BargeInController, object()),
+        queue=cast(DeferredQueue, object()),
+        spawn_thread=lambda target: None,
+        keys_store=KeyStore(tmp_path / "keys.json"),
+    )
+    for line in (
+        '{"type":"keys_status"}',
+        '{"type":"keys_set","leg":"planner","key":"sample-new-key9a1b"}',
+        '{"type":"keys_remove","leg":"planner"}',
+    ):
+        outcome = app.stdin_command(line)
+        assert isinstance(outcome, KeysUnavailable), line
+        assert "no keys frame sink wired" in outcome.reason, line
+    # The no-sink set mutates nothing: the file was never created.
+    assert not (tmp_path / "keys.json").exists()
+
+
+def test_stored_keys_reach_all_three_legs_at_boot(tmp_path, monkeypatch):
+    """Boot's resolution order is wired at the leg end: a key-file key lands
+    in the planner / fallback-classifier / STT transports, with no env.
+    (A real network touch belongs to probes, not to boot — none happens.)"""
+    _clear_key_env(monkeypatch)
+    stderr = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", stderr)
+    booted = _keys_boot(
+        tmp_path,
+        additive_keys={
+            "stt": "file-stt-keyffff",
+            "classifier": "file-groq-keyffff",
+            "planner": "file-planner-keyfff",
+        },
+        classifier_api_key=None,
+        tier1_api_key=None,
+    )
+    composed = booted.composition
+
+    assert composed.keys.get(KeyLeg.PLANNER) == "file-planner-keyfff"
+    assert isinstance(composed.classifier, GroqClassifierClient)
+    assert composed.classifier.api_key == "file-groq-keyffff"
+    assert composed.pipeline._stt.provider_name == "deepgram-streaming"
+    assert composed.pipeline._stt.config.api_key == "file-stt-keyffff"
+
+
+def test_a_stored_groq_key_cannot_displace_a_live_typesafe_key(
+    tmp_path, monkeypatch
+):
+    """TypeSafe stays first: the key-file Groq fallback only ever serves the
+    fallback leg."""
+    _clear_key_env(monkeypatch)
+    stderr = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", stderr)
+    booted = _keys_boot(
+        tmp_path,
+        additive_keys={"classifier": "file-groq-keyffff"},
+        classifier_api_key="test-classifier-key",
+    )
+    assert isinstance(booted.composition.classifier, JevClassifierClient)
+    assert booted.composition.classifier.api_key == "test-classifier-key"
+    assert "Groq fallback" not in stderr.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# Ticket 27 follow-up: a stored key reconfigures the live clients (no restart)
+# ---------------------------------------------------------------------------
+
+
+def test_keys_set_for_the_planner_replaces_the_live_planner(tmp_path, monkeypatch):
+    """A planner key stored after boot is picked up by the NEXT turn: the
+    reconfigured planner puts the new key on the wire through the real
+    pipeline path (the fake transport records the Authorization header)."""
+    _clear_key_env(monkeypatch)
+    booted = _keys_boot(tmp_path, tier1_api_key=None)
+    composed = booted.composition
+    assert booted.tier1 is not None
+
+    # Boot had no planner key anywhere (env and file cleared): the planner
+    # fails honestly before it dials, and no call reaches the transport.
+    result = composed.app.invoke("open the browser")
+    assert result.succeeded is False
+    assert booted.tier1.calls == []
+
+    outcome = composed.app.stdin_command(
+        '{"type":"keys_set","leg":"planner","key":"sample-new-key9a1b"}'
+    )
+    assert isinstance(outcome, KeysChanged)
+    assert outcome.reason is None
+
+    # The next turn is live on the new key (the fake transport has no canned
+    # reply left, so the delegating planner stops after the POST is on the
+    # wire — the header is what this test observes).
+    composed.app.invoke("open the browser")
+    assert len(booted.tier1.calls) == 1
+    assert booted.tier1.calls[0]["headers"]["Authorization"] == (
+        "Bearer sample-new-key9a1b"
+    )
+    assert composed.pipeline._planner is not None
+    assert composed.pipeline._planner.api_key == "sample-new-key9a1b"  # noqa: SLF001
+
+
+def test_keys_set_for_the_classifier_swaps_the_barge_in_classifier(
+    tmp_path, monkeypatch
+):
+    """A classifier key stored after boot swaps the barge-in classifier: the
+    degraded floor client becomes the Groq fallback that really answers."""
+    _clear_key_env(monkeypatch)
+    booted = _keys_boot(
+        tmp_path,
+        classifier_api_key=None,
+        classifier_replies=[groq_verdict_reply("steer", False)],
+    )
+    composed = booted.composition
+    assert isinstance(composed.barge_in._classifier, JevClassifierClient)  # noqa: SLF001
+
+    outcome = composed.app.stdin_command(
+        '{"type":"keys_set","leg":"classifier","key":"new-groq-keyabcd"}'
+    )
+    assert isinstance(outcome, KeysChanged)
+    assert outcome.reason is None
+
+    classifier = composed.barge_in._classifier  # noqa: SLF001
+    assert isinstance(classifier, GroqClassifierClient)
+    assert classifier.api_key == "new-groq-keyabcd"
+    # The swap is the real next-turn seam: the reconfigured classifier answers
+    # through the same injected transport (one canned Groq verdict).
+    verdict = classifier.classify_interrupt_detailed("use chromium instead")
+    assert verdict.label is InterruptLabel.STEER
+
+
+def test_keys_remove_of_a_key_file_key_reverts_the_leg_to_degraded(
+    tmp_path, monkeypatch
+):
+    """Removing the stored Groq key reconfigures the barge-in leg back to the
+    honest degraded client: it never dials and agrees with the floor."""
+    _clear_key_env(monkeypatch)
+    booted = _keys_boot(
+        tmp_path,
+        additive_keys={"classifier": "file-groq-keyffff"},
+        classifier_api_key=None,
+    )
+    composed = booted.composition
+    assert booted.interrupt_classifier is not None
+    assert isinstance(composed.barge_in._classifier, GroqClassifierClient)  # noqa: SLF001
+
+    outcome = composed.app.stdin_command('{"type":"keys_remove","leg":"classifier"}')
+    assert isinstance(outcome, KeysChanged)
+    assert outcome.present is False
+
+    classifier = composed.barge_in._classifier  # noqa: SLF001
+    assert isinstance(classifier, JevClassifierClient)
+    assert classifier.api_key == ""
+    assert classifier.is_complete("open the browser") is False
+    assert booted.interrupt_classifier.calls == []
+
+
+def test_an_injected_stt_seam_is_never_replaced_by_apply_keys(tmp_path, monkeypatch):
+    """apply_keys only rebuilds the production STT selection: an injected
+    `seams.stt` stays in place after a keys_set on the stt leg."""
+    _clear_key_env(monkeypatch)
+
+    class _RecordingSTT:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def transcribe(self, audio: bytes) -> str:
+            self.calls += 1
+            return "unused"
+
+    injected = _RecordingSTT()
+    booted = _keys_boot(tmp_path, stt=injected)
+    composed = booted.composition
+    assert composed.pipeline._stt is injected  # noqa: SLF001
+
+    outcome = composed.app.stdin_command(
+        '{"type":"keys_set","leg":"stt","key":"sample-stt-key7f2a"}'
+    )
+    assert isinstance(outcome, KeysChanged)
+    assert outcome.reason is None
+
+    assert composed.pipeline._stt is injected, (  # noqa: SLF001
+        "the injected STT seam must never be replaced by apply_keys"
+    )
+    assert injected.calls == 0
+
+
+def test_a_failed_write_does_not_swap_anything(tmp_path, monkeypatch):
+    """A store write that failed leaves every live client exactly as boot
+    built it — the frame still reports the honest stored state."""
+    from thera.keys import KeySaveResult
+
+    _clear_key_env(monkeypatch)
+    booted = _keys_boot(tmp_path, tier1_api_key=None)
+    composed = booted.composition
+    planner_before = composed.pipeline._planner  # noqa: SLF001
+    stt_before = composed.pipeline._stt  # noqa: SLF001
+    classifier_before = composed.barge_in._classifier  # noqa: SLF001
+
+    def refused(leg, key):  # noqa: ANN001 - test double
+        return KeySaveResult(saved=False, reason="could not write keys: refused")
+
+    monkeypatch.setattr(composed.keys, "set", refused)
+
+    outcome = composed.app.stdin_command(
+        '{"type":"keys_set","leg":"planner","key":"sample-new-key9a1b"}'
+    )
+    assert isinstance(outcome, KeysChanged)
+    assert outcome.changed is False, "a refused write changed nothing"
+    assert outcome.reason == "could not write keys: refused"
+
+    assert composed.pipeline._planner is planner_before  # noqa: SLF001
+    assert composed.pipeline._stt is stt_before  # noqa: SLF001
+    assert composed.barge_in._classifier is classifier_before  # noqa: SLF001
+    keys = _keys_frames(booted)[-1]
+    by_leg = {leg["leg"]: leg for leg in keys["legs"]}
+    assert by_leg["planner"]["present"] is False
+    assert by_leg["planner"]["source"] == "absent"
+
+
+def test_a_no_op_remove_does_not_reconfigure(tmp_path, monkeypatch):
+    """The store answers a removal of an already-absent leg with
+    saved=True plus a reason: nothing changed, so no client is swapped."""
+    _clear_key_env(monkeypatch)
+    booted = _keys_boot(tmp_path, tier1_api_key=None)
+    composed = booted.composition
+    planner_before = composed.pipeline._planner  # noqa: SLF001
+
+    outcome = composed.app.stdin_command('{"type":"keys_remove","leg":"planner"}')
+    assert isinstance(outcome, KeysChanged)
+    assert outcome.present is False
+    assert outcome.changed is False, "a no-op remove changed nothing"
+    assert "no stored key" in (outcome.reason or "")
+
+    assert composed.pipeline._planner is planner_before  # noqa: SLF001
+
+
+def test_boot_time_explicit_pins_still_win_over_a_stored_key_after_apply(
+    tmp_path, monkeypatch
+):
+    """The boot pins survive an applied key set: an explicit empty
+    classifier pin keeps the floor (never the Groq fallback), and an
+    explicit/planner-empty pin keeps its value — stored keys never
+    displace them."""
+    _clear_key_env(monkeypatch)
+
+    # Explicit non-empty planner pin + explicit empty classifier pin.
+    booted = _keys_boot(tmp_path, classifier_api_key="", tier1_api_key="test-tier1-key")
+    composed = booted.composition
+    assert booted.tier1 is not None
+    for line in (
+        '{"type":"keys_set","leg":"classifier","key":"stored-groq-key1"}',
+        '{"type":"keys_set","leg":"planner","key":"stored-planner-key1"}',
+    ):
+        outcome = composed.app.stdin_command(line)
+        assert isinstance(outcome, KeysChanged), line
+        assert outcome.reason is None, line
+
+    classifier = composed.barge_in._classifier  # noqa: SLF001
+    assert isinstance(classifier, JevClassifierClient)
+    assert classifier.api_key == "", "the explicit empty pin must survive"
+    composed.app.invoke("open the browser")
+    assert booted.tier1.calls[0]["headers"]["Authorization"] == "Bearer test-tier1-key"
+
+    # Explicit empty planner pin: the stored key must not un-pin it either.
+    booted2 = _keys_boot(tmp_path, classifier_api_key="test-classifier-key",
+                         tier1_api_key="")
+    composed2 = booted2.composition
+    assert booted2.tier1 is not None
+    outcome = composed2.app.stdin_command(
+        '{"type":"keys_set","leg":"planner","key":"stored-planner-key1"}'
+    )
+    assert isinstance(outcome, KeysChanged)
+    assert composed2.pipeline._planner.api_key == ""  # noqa: SLF001
+    result = composed2.app.invoke("open the browser")
+    assert result.succeeded is False
+    # The pin keeps the no-key planner honestly off: nothing is dialed.
+    assert booted2.tier1.calls == []
+
+
+def test_apply_keys_swaps_the_endpointing_accelerator_too(tmp_path, monkeypatch):
+    """Boot hands the same classifier object to endpointing (early-fire) and
+    barge-in; a key change must swap both, or the voice path would keep
+    accelerating on the old client while the interrupt leg is live."""
+    _clear_key_env(monkeypatch)
+    booted = _keys_boot(
+        tmp_path,
+        classifier_api_key=None,
+        classifier_replies=[groq_verdict_reply("steer", False)],
+    )
+    composed = booted.composition
+    assert isinstance(
+        composed.pipeline._endpointing._classifier,  # noqa: SLF001
+        JevClassifierClient,
+    )
+
+    outcome = composed.app.stdin_command(
+        '{"type":"keys_set","leg":"classifier","key":"new-groq-keyabcd"}'
+    )
+    assert isinstance(outcome, KeysChanged)
+    assert outcome.changed is True
+
+    endpoint_classifier = composed.pipeline._endpointing._classifier  # noqa: SLF001
+    assert isinstance(endpoint_classifier, GroqClassifierClient)
+    assert endpoint_classifier.api_key == "new-groq-keyabcd"
+    assert (
+        endpoint_classifier is composed.barge_in._classifier  # noqa: SLF001
+    ), "both consumers must be rebuilt onto the same live classifier"
+
+
+def test_replacing_a_key_clears_the_old_probes_green(tmp_path, monkeypatch):
+    """A probe answers for *one* key. Swapping the key must drop its result,
+    or the Settings row would show the previous key's green as if the new key
+    had been tested — the cached green the design forbids."""
+    _clear_key_env(monkeypatch)
+    probed: list[tuple[str, str]] = []
+
+    def probe(leg, key):  # noqa: ANN001 - test double
+        probed.append((leg.value, key))
+        return ProbeResult(status="ok", at=1_700_000_000.0, detail=None)
+
+    booted = _keys_boot(
+        tmp_path,
+        additive_keys={"planner": "old-planner-key1"},
+        tier1_api_key=None,
+        key_probe=probe,
+    )
+    composed = booted.composition
+
+    composed.app.stdin_command('{"type":"keys_probe","leg":"planner"}')
+    planner = {leg["leg"]: leg for leg in _keys_frames(booted)[-1]["legs"]}["planner"]
+    assert planner["last_probe"]["status"] == "ok"
+    assert probed == [("planner", "old-planner-key1")]
+
+    composed.app.stdin_command(
+        '{"type":"keys_set","leg":"planner","key":"new-planner-key2"}'
+    )
+    planner = {leg["leg"]: leg for leg in _keys_frames(booted)[-1]["legs"]}["planner"]
+    assert planner["masked"].endswith("key2")
+    assert planner["last_probe"] is None, "the old key's green must not survive"
+
+    # The next probe belongs to the new key, and only then does green return.
+    composed.app.stdin_command('{"type":"keys_probe","leg":"planner"}')
+    planner = {leg["leg"]: leg for leg in _keys_frames(booted)[-1]["legs"]}["planner"]
+    assert planner["last_probe"]["status"] == "ok"
+    assert probed[-1] == ("planner", "new-planner-key2")
+
+
+def test_removing_a_key_clears_its_probe(tmp_path, monkeypatch):
+    """A removed key's probe says nothing about the environment fallback (or
+    the absence) that serves the leg afterwards."""
+    _clear_key_env(monkeypatch)
+
+    def probe(leg, key):  # noqa: ANN001 - test double
+        return ProbeResult(status="ok", at=1_700_000_000.0, detail=None)
+
+    booted = _keys_boot(
+        tmp_path,
+        additive_keys={"classifier": "file-groq-keyffff"},
+        classifier_api_key=None,
+        key_probe=probe,
+    )
+    composed = booted.composition
+    composed.app.stdin_command('{"type":"keys_probe","leg":"classifier"}')
+    classifier = {
+        leg["leg"]: leg for leg in _keys_frames(booted)[-1]["legs"]
+    }["classifier"]
+    assert classifier["last_probe"]["status"] == "ok"
+
+    composed.app.stdin_command('{"type":"keys_remove","leg":"classifier"}')
+    classifier = {
+        leg["leg"]: leg for leg in _keys_frames(booted)[-1]["legs"]
+    }["classifier"]
+    assert classifier["present"] is False
+    assert classifier["last_probe"] is None
+
+
+def test_a_probe_that_finishes_after_a_key_change_is_discarded(tmp_path, monkeypatch):
+    """The request belongs to the key it was handed. If the user replaces the
+    key while a probe is in flight, the late answer must not be stored for the
+    new key — the guard closes the set/remove-vs-probe-finish ordering (the
+    set/remove invalidation closes the other one)."""
+    _clear_key_env(monkeypatch)
+    holder: dict[str, object] = {}
+
+    def probe(leg, key):  # noqa: ANN001 - test double
+        # The user replaces the key while the (possibly 10 s) request runs.
+        app = holder["app"]
+        assert hasattr(app, "stdin_command")
+        app.stdin_command(  # type: ignore[union-attr]
+            '{"type":"keys_set","leg":"planner","key":"newer-planner-key2"}'
+        )
+        return ProbeResult(status="ok", at=1_700_000_000.0, detail=None)
+
+    booted = _keys_boot(
+        tmp_path,
+        additive_keys={"planner": "old-planner-key1"},
+        tier1_api_key=None,
+        key_probe=probe,
+    )
+    holder["app"] = booted.composition.app
+
+    booted.composition.app.stdin_command('{"type":"keys_probe","leg":"planner"}')
+
+    planner = {leg["leg"]: leg for leg in _keys_frames(booted)[-1]["legs"]}["planner"]
+    assert planner["masked"].endswith("key2")
+    assert planner["last_probe"] is None, "the old key's ok must not attach to the new key"

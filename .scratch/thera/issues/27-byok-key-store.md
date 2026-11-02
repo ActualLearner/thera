@@ -28,3 +28,27 @@ Backend, additive:
 - `contracts.py` 0-line diff; mypy clean.
 - Live probes only with real keys; keyless tests use a local stub.
 - UI wiring lands with 26.
+
+## What shipped
+
+- `backend/thera/keys.py`: `KeyStore` (`~/.thera/keys.json`, atomic 0600,
+  corrupt/unreadable claims nothing), `resolve_key` (explicit → env → key
+  file → absent, source reported), `probe_key` (one real minimal GET per leg:
+  `ok` / `rejected` with provider text / `unreachable`, no cached green).
+- Boot resolves all three legs through the store; `StreamingSTT.from_env`
+  gained the explicit key override; the classifier fallback and planner take
+  key-file keys.
+- Sidecar commands `keys_status` / `keys_set` / `keys_remove` / `keys_probe`
+  → a `keys` frame (`keys-event`) carrying path, store state and per-leg
+  source + mask + last probe. Key material never appears beyond the mask; the
+  Rust `SecretKey` newtype redacts `Debug` so `send_command`'s failure log is
+  safe; the stdin loop never logs raw lines and the parser never echoes a key.
+- Hot-swap: a successful set/remove reconfigures the live STT, planner,
+  endpointing accelerator and barge-in classifier through the same builders
+  boot used, so the next turn (voice or typed) uses the new key with no
+  restart. A failed write or no-op remove swaps nothing. Replacing/removing a
+  key clears that leg's cached probe, and a probe that finishes after the key
+  changed is discarded, so an old `ok` can never vouch for a new key.
+- `KeysChanged.changed` is False for a refused write or a no-op remove.
+
+Live probes remain unverified against Deepgram/Groq/Nebius without real keys.

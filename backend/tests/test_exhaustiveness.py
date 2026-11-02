@@ -29,6 +29,11 @@ from thera.composition import (
     EpisodesOutcome,
     EpisodesUnavailable,
     InterruptRequested,
+    KeysChanged,
+    KeysListed,
+    KeysOutcome,
+    KeysProbeStarted,
+    KeysUnavailable,
     TypedGoalDropped,
     TypedGoalQueued,
     TypedGoalOutcome,
@@ -43,12 +48,17 @@ from thera.interrupts.barge_in import (
     Steer,
     decision_from_label,
 )
+from thera.keys import KeyLeg
 from thera.queue.deferred import (
     EpisodesCommand,
     InterruptCommand,
     InvalidSidecarCommand,
     InvokeGoalCommand,
     CancelGoalCommand,
+    KeysProbeCommand,
+    KeysRemoveCommand,
+    KeysSetCommand,
+    KeysStatusCommand,
     UtteranceCommand,
     parse_sidecar_command,
 )
@@ -186,8 +196,8 @@ def test_the_interrupt_decision_union_is_closed() -> None:
 
 
 def test_the_sidecar_command_union_is_closed() -> None:
-    """Exactly the six stdin commands; a new command line must parse into a
-    seventh variant (and be dispatched everywhere) or this fails."""
+    """Exactly the ten stdin commands; a new command line must parse into an
+    eleventh variant (and be dispatched everywhere) or this fails."""
 
     variants = set(get_type_hints(parse_sidecar_command)["return"].__args__)
     assert variants == {
@@ -196,6 +206,10 @@ def test_the_sidecar_command_union_is_closed() -> None:
         UtteranceCommand,
         InterruptCommand,
         EpisodesCommand,
+        KeysStatusCommand,
+        KeysSetCommand,
+        KeysRemoveCommand,
+        KeysProbeCommand,
         InvalidSidecarCommand,
     }
 
@@ -205,6 +219,10 @@ def test_the_sidecar_command_union_is_closed() -> None:
         UtteranceCommand("stop"),
         InterruptCommand(),
         EpisodesCommand(50),
+        KeysStatusCommand(),
+        KeysSetCommand(KeyLeg.STT, "sample-key"),
+        KeysRemoveCommand(KeyLeg.PLANNER),
+        KeysProbeCommand(KeyLeg.CLASSIFIER),
         InvalidSidecarCommand("reason"),
     ):
         match command:
@@ -222,6 +240,15 @@ def test_the_sidecar_command_union_is_closed() -> None:
             case EpisodesCommand(limit=limit):
                 role = "memory read"
                 assert limit > 0
+            case KeysStatusCommand():
+                role = "keys read"
+            case KeysSetCommand(leg=leg, key=key):
+                role = "keys store"
+                assert key
+                assert isinstance(leg, KeyLeg)
+            case KeysRemoveCommand() | KeysProbeCommand():
+                role = "keys store"
+                assert isinstance(command.leg, KeyLeg)
             case InvalidSidecarCommand():
                 role = "degraded"
             case _ as unreachable:
@@ -230,9 +257,10 @@ def test_the_sidecar_command_union_is_closed() -> None:
 
 
 def test_the_typed_goal_outcome_surface_is_exhaustive() -> None:
-    """``stdin_command``'s outcome surface names exactly these four arms =
+    """``stdin_command``'s outcome surface names exactly these six arms =
     what a caller must handle to consume a stdin line (the queue outcome
-    union, invalid lines, the typed-goal outcomes, and barge-in outcomes)."""
+    union, invalid lines, the typed-goal outcomes, barge-in outcomes, the
+    ticket-25 episodes outcomes, and the ticket-27 keys outcomes)."""
 
     from thera.interrupts.barge_in import InterruptOutcome
     from thera.queue.deferred import (
@@ -241,7 +269,8 @@ def test_the_typed_goal_outcome_surface_is_exhaustive() -> None:
     )
 
     # get_type_hints flattens the two aliases, so the witness is the flattened
-    # space: every QueueOutcome variant + invalid + typed + barge-in outcomes.
+    # space: every QueueOutcome variant + invalid + typed + barge-in + memory
+    # + keys outcomes.
     arms = set(get_type_hints(CompositionApp.stdin_command)["return"].__args__)
     assert arms == (
         set(get_args(QueueOutcome))
@@ -250,6 +279,7 @@ def test_the_typed_goal_outcome_surface_is_exhaustive() -> None:
         | {InterruptOutcome}
         | {InterruptRequested}
         | set(get_args(EpisodesOutcome))
+        | set(get_args(KeysOutcome))
     )
 
     for outcome in (
@@ -284,6 +314,40 @@ def test_the_episodes_outcome_union_is_closed() -> None:
                 role = "rows listed"
                 assert count >= 0
             case EpisodesUnavailable(reason=reason):
+                role = "labelled"
+                assert reason
+            case _ as unreachable:
+                assert_never(unreachable)
+        assert role
+
+
+def test_the_keys_outcome_union_is_closed() -> None:
+    """Ticket 27: a keys command lists, changes, starts a probe, or names why
+    it could not; every arm is dispatched here so a fifth fails first."""
+    assert set(get_args(KeysOutcome)) == {
+        KeysListed,
+        KeysChanged,
+        KeysProbeStarted,
+        KeysUnavailable,
+    }
+    for outcome in (
+        KeysListed(count=2),
+        KeysChanged(leg=KeyLeg.STT, present=True, reason=None),
+        KeysProbeStarted(leg=KeyLeg.STT),
+        KeysUnavailable(reason="no keys frame sink wired"),
+    ):
+        match outcome:
+            case KeysListed(count=count):
+                role = "keys read"
+                assert count >= 0
+            case KeysChanged(leg=leg, present=present):
+                role = "keys store"
+                assert isinstance(leg, KeyLeg)
+                assert present in (True, False)
+            case KeysProbeStarted(leg=leg):
+                role = "probe off the stdin loop"
+                assert isinstance(leg, KeyLeg)
+            case KeysUnavailable(reason=reason):
                 role = "labelled"
                 assert reason
             case _ as unreachable:

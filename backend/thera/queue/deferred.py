@@ -45,6 +45,8 @@ import time
 from dataclasses import dataclass, replace
 from typing import Callable, assert_never, final
 
+from thera.keys import KeyLeg
+
 #: ADR-0003: FIFO, in-memory, max five for the hackathon.
 QUEUE_LIMIT = 5
 
@@ -549,6 +551,65 @@ class EpisodesCommand:
 
 
 @dataclass(frozen=True)
+class KeysStatusCommand:
+    """The Settings page's keys read (ticket 27): ``{"type":"keys_status"}``.
+
+    The answer is a ``keys`` frame on the wire (path, per-leg source + mask,
+    last probe) — never key material; the mask is the only rendering.
+    """
+
+
+@dataclass(frozen=True)
+class KeysSetCommand:
+    """Store one leg's key (ticket 27): ``{"type":"keys_set","leg":…,"key":…}``.
+
+    The parser validates the leg against the three-leg domain and requires a
+    non-empty string key. The key is *never* echoed into an invalid reason —
+    the parse boundary is log-safety territory too.
+    """
+
+    leg: KeyLeg
+    key: str
+
+
+@dataclass(frozen=True)
+class KeysRemoveCommand:
+    """Remove one leg's stored key (ticket 27): ``{"type":"keys_remove",
+    "leg":…}``."""
+
+    leg: KeyLeg
+
+
+@dataclass(frozen=True)
+class KeysProbeCommand:
+    """Probe one leg's resolved key (ticket 27): ``{"type":"keys_probe",
+    "leg":…}``. The real request runs off the stdin loop; the frame carries
+    the labelled result."""
+
+    leg: KeyLeg
+
+
+def _parse_key_leg(value: object) -> KeyLeg | None:
+    """A sidecar leg field → :class:`KeyLeg`, or ``None`` when not one of
+    the three known legs (malformed values are labelled invalid, never
+    echoed — a leg field could carry a key pasted into the wrong place)."""
+    if isinstance(value, KeyLeg):
+        return value
+    if isinstance(value, str):
+        try:
+            return KeyLeg(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _invalid_key_leg(command_type: str) -> InvalidSidecarCommand:
+    return InvalidSidecarCommand(
+        f"{command_type} needs a leg named stt, classifier, or planner"
+    )
+
+
+@dataclass(frozen=True)
 class InvalidSidecarCommand:
     """A malformed/unknown command line; the caller logs it and moves on."""
 
@@ -561,6 +622,10 @@ SidecarCommand = (
     | UtteranceCommand
     | InterruptCommand
     | EpisodesCommand
+    | KeysStatusCommand
+    | KeysSetCommand
+    | KeysRemoveCommand
+    | KeysProbeCommand
     | InvalidSidecarCommand
 )
 
@@ -619,6 +684,30 @@ def parse_sidecar_command(line: object) -> SidecarCommand:
                     f"episodes needs a positive integer limit, got {limit!r}"
                 )
             return EpisodesCommand(min(limit, 1000))
+        case "keys_status":
+            return KeysStatusCommand()
+        case "keys_set":
+            leg = _parse_key_leg(payload.get("leg"))
+            if leg is None:
+                # The malformed value is never echoed: a leg field could be
+                # carrying a key pasted into the wrong place.
+                return _invalid_key_leg("keys_set")
+            key = payload.get("key")
+            if not isinstance(key, str) or not key.strip():
+                return InvalidSidecarCommand(
+                    "keys_set needs a non-empty string key"
+                )
+            return KeysSetCommand(leg=leg, key=key.strip())
+        case "keys_remove":
+            leg = _parse_key_leg(payload.get("leg"))
+            if leg is None:
+                return _invalid_key_leg("keys_remove")
+            return KeysRemoveCommand(leg=leg)
+        case "keys_probe":
+            leg = _parse_key_leg(payload.get("leg"))
+            if leg is None:
+                return _invalid_key_leg("keys_probe")
+            return KeysProbeCommand(leg=leg)
         case _:
             return InvalidSidecarCommand(f"unknown sidecar command {command_type!r}")
 
@@ -789,6 +878,11 @@ class DeferredQueue:
                     "episodes is not a queue command; it is dispatched by "
                     "the composition entry"
                 )
+            case KeysStatusCommand() | KeysSetCommand() | KeysRemoveCommand() | KeysProbeCommand():
+                return InvalidSidecarCommand(
+                    "keys command is not a queue command; it is dispatched by "
+                    "the composition entry"
+                )
             case InvalidSidecarCommand():
                 return command
             case _ as unreachable:
@@ -849,6 +943,10 @@ __all__ = [
     "InvalidSidecarCommand",
     "InvokeGoalCommand",
     "InvokeNow",
+    "KeysProbeCommand",
+    "KeysRemoveCommand",
+    "KeysSetCommand",
+    "KeysStatusCommand",
     "NoChange",
     "NotAQueueCommand",
     "NothingQueued",

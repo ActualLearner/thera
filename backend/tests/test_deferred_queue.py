@@ -19,6 +19,7 @@ from thera.execution.abort import AbortToken
 from thera.execution.executor import Executor
 from thera.execution.pipeline import Pipeline
 from thera.interrupts.barge_in import BargeInController
+from thera.keys import KeyLeg  # noqa: F401 — keys command leg values
 from thera.queue.deferred import (
     QUEUE_LIMIT,
     CancelAll,
@@ -39,6 +40,10 @@ from thera.queue.deferred import (
     InterruptCommand,
     InvokeGoalCommand,
     InvokeNow,
+    KeysProbeCommand,
+    KeysRemoveCommand,
+    KeysSetCommand,
+    KeysStatusCommand,
     NoChange,
     NothingQueued,
     NothingToCancel,
@@ -449,6 +454,64 @@ def test_the_episodes_line_parses_to_a_bounded_read_request() -> None:
         assert isinstance(parse_sidecar_command(bad), InvalidSidecarCommand), bad
 
 
+def test_the_keys_status_line_parses_to_a_unit_command() -> None:
+    """Ticket 27: the Settings page's keys read is a parameterless command."""
+    assert parse_sidecar_command('{"type":"keys_status"}') == KeysStatusCommand()
+
+
+def test_the_keys_set_line_parses_a_typed_leg_and_key() -> None:
+    assert parse_sidecar_command(
+        '{"type":"keys_set","leg":"stt","key":"sample-key"}'
+    ) == KeysSetCommand(leg=KeyLeg.STT, key="sample-key")
+
+
+def test_the_keys_set_line_rejects_a_bad_leg_and_names_no_key() -> None:
+    for line in (
+        '{"type":"keys_set"}',
+        '{"type":"keys_set","leg":"toaster","key":"sample-key"}',
+        '{"type":"keys_set","leg":9,"key":"sample-key"}',
+    ):
+        outcome = parse_sidecar_command(line)
+        assert isinstance(outcome, InvalidSidecarCommand), line
+        # The leg domain is named; a malformed leg value is never echoed
+        # (it could be a key pasted into the wrong field).
+        assert "stt" in outcome.reason and "planner" in outcome.reason, line
+        assert "toaster" not in outcome.reason and "9" not in outcome.reason, line
+
+
+def test_the_keys_set_line_rejects_a_blank_key_and_never_echoes_it() -> None:
+    secret = "sample-never-echo-this"
+    for line in (
+        '{"type":"keys_set","leg":"stt"}',
+        f'{{"type":"keys_set","leg":"stt","key":"{secret}"}}'.replace(
+            secret, "   "
+        ),
+        '{"type":"keys_set","leg":"stt","key":42}',
+        '{"type":"keys_set","leg":"stt","key":null}',
+    ):
+        outcome = parse_sidecar_command(line)
+        assert isinstance(outcome, InvalidSidecarCommand), line
+        assert "key" in outcome.reason, line
+        if secret.strip():
+            assert secret not in outcome.reason, line
+
+
+def test_the_keys_remove_and_probe_lines_parse_a_typed_leg() -> None:
+    assert parse_sidecar_command(
+        '{"type":"keys_remove","leg":"classifier"}'
+    ) == KeysRemoveCommand(leg=KeyLeg.CLASSIFIER)
+    assert parse_sidecar_command(
+        '{"type":"keys_probe","leg":"planner"}'
+    ) == KeysProbeCommand(leg=KeyLeg.PLANNER)
+    for line in (
+        '{"type":"keys_remove"}',
+        '{"type":"keys_remove","leg":"storage"}',
+        '{"type":"keys_probe"}',
+        '{"type":"keys_probe","leg":true}',
+    ):
+        assert isinstance(parse_sidecar_command(line), InvalidSidecarCommand), line
+
+
 def test_non_queue_command_lines_never_reach_the_queue_fsm() -> None:
     """`DeferredQueue.handle_command` stays a queue-relevant surface: the
     invoke/utterance/interrupt lines are the composition entry's to dispatch."""
@@ -458,10 +521,16 @@ def test_non_queue_command_lines_never_reach_the_queue_fsm() -> None:
         '{"type":"utterance","transcript":"stop"}',
         '{"type":"interrupt"}',
         '{"type":"episodes","limit":5}',
+        '{"type":"keys_status"}',
     ):
         outcome = queue.handle_command(line)
         assert isinstance(outcome, InvalidSidecarCommand), line
-        assert "composition entry" in outcome.reason
+        # The keys lines are labelled by name, never by their (secret)
+        # payload — the queue-side rejection carries no key material.
+        if "keys_" in line:
+            assert "keys" in outcome.reason, line
+        else:
+            assert "composition entry" in outcome.reason, line
     assert len(queue) == 0
 
 
