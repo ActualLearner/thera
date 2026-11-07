@@ -109,6 +109,18 @@ pub enum BackendCommand {
     /// request off the stdin loop and reports the labelled result in a
     /// [`KeysFrame`].
     KeysProbe { leg: String },
+    /// Ask the backend for the Settings page's typed settings (ticket 26):
+    /// values, the boot snapshot, the store status, `last_save`, and real
+    /// paths. The answer comes back as a [`SettingsFrame`] on the
+    /// `settings-event` channel, not as this command's return value.
+    SettingsStatus,
+    /// Write one typed setting (ticket 26). `field` is validated by the
+    /// backend's settings store (an unknown name or wrong value is refused
+    /// with a reason); the refreshed frame arrives on `settings-event`.
+    SettingsSet {
+        field: String,
+        value: serde_json::Value,
+    },
 }
 
 /// The other side of [`HudEvent`]: goals currently sitting in the Deferred
@@ -167,6 +179,18 @@ pub struct KeysFrame {
     pub keys: serde_json::Value,
 }
 
+/// A settings frame: `{"settings": {...}}` (ticket 26).
+///
+/// Like [`ChatFrame`]/[`MemoryFrame`]/[`KeysFrame`], the payload schema is
+/// owned by the backend (`backend/thera/composition.py` `settings_frame`) —
+/// typed values, the boot snapshot, store status, last write and real paths.
+/// The shell relays it opaquely; no settings value is a secret (keys live in
+/// their own 0600 file, never here).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SettingsFrame {
+    pub settings: serde_json::Value,
+}
+
 /// Any single JSON line the Agent Backend may put on stdout.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -176,6 +200,7 @@ pub enum BackendFrame {
     Chat(ChatFrame),
     Memory(MemoryFrame),
     Keys(KeysFrame),
+    Settings(SettingsFrame),
 }
 
 /// Name of the Tauri event channel carrying [`QueueSnapshot`]s to the HUD
@@ -193,11 +218,15 @@ pub const MEMORY_EVENT_CHANNEL: &str = "memory-event";
 /// Settings page.
 pub const KEYS_EVENT_CHANNEL: &str = "keys-event";
 
+/// Name of the Tauri event channel carrying [`SettingsFrame`]s to the HUD
+/// Settings page.
+pub const SETTINGS_EVENT_CHANNEL: &str = "settings-event";
+
 /// Best-effort parse of one backend stdout line into a [`BackendFrame`].
 ///
 /// Lines that are not JSON, or are JSON that is neither a HudEvent, a queue
-/// snapshot, a chat frame, a memory frame, nor a keys frame, are ignored
-/// (logged upstream, never fatal).
+/// snapshot, a chat frame, a memory frame, a keys frame, nor a settings frame,
+/// are ignored (logged upstream, never fatal).
 pub fn parse_backend_frame(line: &str) -> Option<BackendFrame> {
     if !line.starts_with('{') {
         return None;
@@ -208,6 +237,7 @@ pub fn parse_backend_frame(line: &str) -> Option<BackendFrame> {
         Ok(frame @ BackendFrame::Chat(_)) => Some(frame),
         Ok(frame @ BackendFrame::Memory(_)) => Some(frame),
         Ok(frame @ BackendFrame::Keys(_)) => Some(frame),
+        Ok(frame @ BackendFrame::Settings(_)) => Some(frame),
         Err(_) => None,
     }
 }
@@ -564,6 +594,62 @@ mod tests {
         assert!(matches!(
             parse_backend_frame("{\"keys\":{\"count\":0,\"legs\":[]}}"),
             Some(BackendFrame::Keys(_))
+        ));
+    }
+
+    #[test]
+    fn a_settings_status_command_serializes_to_the_backend_stdin_shape() {
+        // Mirrors parse_sidecar_command's `settings_status` case (ticket 26).
+        let json = serde_json::to_string(&BackendCommand::SettingsStatus).unwrap();
+        assert_eq!(json, "{\"type\":\"settings_status\"}");
+        let back: BackendCommand = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, BackendCommand::SettingsStatus);
+    }
+
+    #[test]
+    fn a_settings_set_command_serializes_one_typed_value() {
+        // Mirrors parse_sidecar_command's `settings_set` case: the value is a
+        // JSON scalar (the store rejects a wrong type with a reason).
+        let cmd = BackendCommand::SettingsSet {
+            field: "voice_capture".into(),
+            value: serde_json::Value::Bool(true),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert_eq!(
+            json,
+            "{\"type\":\"settings_set\",\"field\":\"voice_capture\",\"value\":true}"
+        );
+        let back: BackendCommand = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, cmd);
+
+        let enum_cmd = BackendCommand::SettingsSet {
+            field: "input_modes".into(),
+            value: serde_json::Value::String("wake-word".into()),
+        };
+        assert_eq!(
+            serde_json::to_string(&enum_cmd).unwrap(),
+            "{\"type\":\"settings_set\",\"field\":\"input_modes\",\"value\":\"wake-word\"}"
+        );
+    }
+
+    #[test]
+    fn a_settings_frame_line_parses_and_keeps_the_payload() {
+        let frame = parse_backend_frame(
+            "{\"settings\":{\"path\":\"/home/you/.thera/settings.json\",\"home\":\"/home/you\",\"values\":{\"voice_capture\":false,\"input_modes\":\"hold-to-talk\"},\"boot_values\":{\"voice_capture\":false},\"store\":{\"status\":\"ok\",\"reason\":null,\"warnings\":[]},\"last_save\":null,\"paths\":{\"keys\":\"/home/you/.thera/keys.json\"}}}",
+        )
+        .unwrap();
+        match frame {
+            BackendFrame::Settings(settings) => {
+                assert_eq!(settings.settings["values"]["input_modes"], "hold-to-talk");
+                assert_eq!(settings.settings["store"]["status"], "ok");
+                assert_eq!(settings.settings["paths"]["keys"], "/home/you/.thera/keys.json");
+            }
+            _ => panic!("expected settings frame"),
+        }
+        // A corrupt-store settings frame is still a settings frame.
+        assert!(matches!(
+            parse_backend_frame("{\"settings\":{\"store\":{\"status\":\"corrupt\"}}}"),
+            Some(BackendFrame::Settings(_))
         ));
     }
 

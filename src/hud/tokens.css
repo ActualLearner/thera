@@ -7,6 +7,9 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 * { margin: 0; }
+/* `hidden` must win over component display rules (e.g. .btn's inline-flex):
+   a hidden control is not merely transparent, it is absent. */
+[hidden] { display: none !important; }
 
 :root {
   --font: "IBM Plex Sans", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;

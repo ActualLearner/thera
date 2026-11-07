@@ -119,6 +119,8 @@ from thera.queue.deferred import (
     KeysStatusCommand,
     QueueOutcome,
     Queued,
+    SettingsSetCommand,
+    SettingsStatusCommand,
     UtteranceCommand,
     VoiceIgnored,
     parse_sidecar_command,
@@ -430,6 +432,34 @@ class KeysUnavailable:
 KeysOutcome = KeysListed | KeysChanged | KeysProbeStarted | KeysUnavailable
 
 
+@dataclass(frozen=True)
+class SettingsListed:
+    """The Settings page's typed-settings read succeeded."""
+
+
+@dataclass(frozen=True)
+class SettingsChanged:
+    """One setting was written (or refused).
+
+    ``saved`` is the store's honest answer; a failed write keeps the reason
+    and changes no claim. ``field`` is the written field, never a value.
+    """
+
+    field: str
+    saved: bool
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class SettingsUnavailable:
+    """The settings command could not happen; ``reason`` names the gap."""
+
+    reason: str
+
+
+SettingsOutcome = SettingsListed | SettingsChanged | SettingsUnavailable
+
+
 def _machine_summary(profile: dict[str, Any] | None) -> dict[str, Any] | None:
     """Counts from the boot PC profile, or None when no profile was built.
 
@@ -581,6 +611,7 @@ def memory_frame(
 def keys_frame(
     store: KeyStore,
     probes: dict[KeyLeg, ProbeResult],
+    last_change: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], KeysListed]:
     """Build the Settings page's keys frame and its honest outcome (ticket 27).
 
@@ -608,6 +639,10 @@ def keys_frame(
                 "env": LEG_ENV[member],
                 "present": resolved.present,
                 "masked": resolved.masked(),
+                # The file holds a key for this leg. Distinct from `present`
+                # (which an environment export can satisfy): the row needs to
+                # say when a stale export is shadowing the stored key.
+                "stored": member in store.keys,
                 "source": resolved.source.value,
                 "last_probe": (
                     {
@@ -635,9 +670,48 @@ def keys_frame(
             # File-backed keys only: the Data block's "N stored" must not
             # include a key that only exists as a shell export.
             "stored": len(store.keys),
+            # The last set/remove this process attempted, so a refused write
+            # can be shown instead of silently looking like nothing happened.
+            # `changed` is False for a refusal or a no-op removal.
+            "last_change": dict(last_change) if last_change is not None else None,
         }
     }
     return frame, KeysListed(count=count)
+
+
+def settings_frame(
+    store: SettingsStore,
+    *,
+    boot_values: dict[str, Any],
+    paths: dict[str, str],
+    last_save: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build the Settings page frame (ticket 26).
+
+    ``values`` is the store's current typed state; ``boot_values`` is the
+    snapshot boot read, so the page can say *applies next launch* only when a
+    boot-only switch actually differs from what this process is running.
+    ``store`` carries the load status/reason/warnings — a corrupt file is
+    shown as corrupt, never as clean defaults. ``last_save`` is ``None``
+    until a write is attempted in this process; a failed write keeps its
+    reason. Paths are the real files this app owns (no `~` invented here;
+    ``home`` lets the page shorten honestly).
+    """
+    return {
+        "settings": {
+            "path": str(store.path),
+            "home": str(Path.home()),
+            "values": store.values.to_dict(),
+            "boot_values": dict(boot_values),
+            "store": {
+                "status": store.status.value,
+                "reason": store.reason,
+                "warnings": list(store.warnings),
+            },
+            "last_save": dict(last_save) if last_save is not None else None,
+            "paths": dict(paths),
+        }
+    }
 
 
 def _spawn_daemon_thread(run: Callable[[], None]) -> None:
@@ -676,6 +750,10 @@ class CompositionApp:
         keys_emit: Callable[[dict[str, Any]], None] | None = None,
         key_probe: ProbeFn | None = None,
         apply_keys: Callable[[], None] | None = None,
+        settings_store: SettingsStore | None = None,
+        settings_emit: Callable[[dict[str, Any]], None] | None = None,
+        settings_paths: dict[str, str] | None = None,
+        settings_boot_values: dict[str, Any] | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._pipeline = pipeline
@@ -697,8 +775,21 @@ class CompositionApp:
         if not callable(clock):
             raise ValueError(f"clock must be callable, got {type(clock).__name__}")
         self._clock = clock
+        # Ticket 26: the typed-settings surface. The boot snapshot is taken
+        # here (not re-read later) so "applies next launch" is a comparison
+        # against what this process actually booted with.
+        self._settings_store = settings_store
+        self._settings_emit = settings_emit
+        self._settings_paths = dict(settings_paths) if settings_paths is not None else {}
+        self._settings_boot_values = (
+            dict(settings_boot_values)
+            if settings_boot_values is not None
+            else (settings_store.values.to_dict() if settings_store is not None else None)
+        )
+        self._last_settings_save: dict[str, Any] | None = None
         self._probes: dict[KeyLeg, ProbeResult] = {}
         self._probe_lock = threading.Lock()
+        self._last_keys_change: dict[str, Any] | None = None
         self._spawn_thread = (
             spawn_thread if spawn_thread is not None else _spawn_daemon_thread
         )
@@ -788,6 +879,13 @@ class CompositionApp:
             self._invalidate_probe(leg)
         self._apply_keys_after_change(changed)
         resolved = resolve_key(leg, store=self._keys_store)
+        with self._probe_lock:
+            self._last_keys_change = {
+                "leg": leg.value,
+                "action": "set",
+                "changed": changed,
+                "reason": result.reason,
+            }
         self._emit_keys_frame()
         return KeysChanged(
             leg=leg,
@@ -816,6 +914,13 @@ class CompositionApp:
             self._invalidate_probe(leg)
         self._apply_keys_after_change(changed)
         resolved = resolve_key(leg, store=self._keys_store)
+        with self._probe_lock:
+            self._last_keys_change = {
+                "leg": leg.value,
+                "action": "remove",
+                "changed": changed,
+                "reason": result.reason,
+            }
         self._emit_keys_frame()
         return KeysChanged(
             leg=leg,
@@ -859,7 +964,11 @@ class CompositionApp:
     def _build_keys_frame(self) -> tuple[dict[str, Any], KeysListed]:
         assert self._keys_store is not None
         with self._probe_lock:
-            return keys_frame(self._keys_store, dict(self._probes))
+            return keys_frame(
+                self._keys_store,
+                dict(self._probes),
+                last_change=self._last_keys_change,
+            )
 
     def _emit_keys_frame(self) -> KeysListed:
         frame, listed = self._build_keys_frame()
@@ -887,6 +996,55 @@ class CompositionApp:
         # never ran.
         self._emit_keys_frame()
 
+    # -- the typed settings surface (ticket 26) ------------------------------
+
+    def settings_status(self) -> SettingsOutcome:
+        """The Settings page's read: one real frame of typed values + paths."""
+        if self._no_settings_sink():
+            return SettingsUnavailable("no settings frame sink wired")
+        assert self._settings_store is not None
+        self._emit_settings_frame()
+        return SettingsListed()
+
+    def settings_set(self, field: str, value: object) -> SettingsOutcome:
+        """Write one typed setting and answer with the refreshed frame.
+
+        The store owns validation and persistence; this surface reports its
+        answer verbatim (a failed write keeps its reason). Every attempt is
+        recorded in ``last_save`` so the page can show a failure even when
+        the values did not change.
+        """
+        if self._no_settings_sink():
+            return SettingsUnavailable("no settings frame sink wired")
+        assert self._settings_store is not None
+        result = self._settings_store.set(field, value)
+        self._last_settings_save = {
+            "field": field,
+            "saved": result.saved,
+            "at": result.saved_at,
+            "reason": result.reason,
+        }
+        self._emit_settings_frame()
+        return SettingsChanged(
+            field=field, saved=result.saved, reason=result.reason
+        )
+
+    def _no_settings_sink(self) -> bool:
+        return self._settings_emit is None or self._settings_store is None
+
+    def _emit_settings_frame(self) -> None:
+        assert self._settings_store is not None
+        assert self._settings_emit is not None
+        assert self._settings_boot_values is not None
+        self._settings_emit(
+            settings_frame(
+                self._settings_store,
+                boot_values=self._settings_boot_values,
+                paths=self._settings_paths,
+                last_save=self._last_settings_save,
+            )
+        )
+
     def voice_turn(self, source: MicAudioSource) -> PipelineResult:
         """One endpointed voice turn, serialized with typed turns.
 
@@ -908,6 +1066,7 @@ class CompositionApp:
         | InterruptRequested
         | EpisodesOutcome
         | KeysOutcome
+        | SettingsOutcome
     ):
         """One sidecar stdin line; malformed lines degrade with a reason,
         never raise.
@@ -917,7 +1076,8 @@ class CompositionApp:
         seam) route to the queue/barge-in entries; ``invoke`` (ticket 19's
         runtime typed-goal entry) runs the goal now when Thera is idle and
         joins the deferred FIFO while a turn is in flight; the ticket-27
-        ``keys_*`` commands read/modify/probe the BYOK key store.
+        ``keys_*`` commands read/modify/probe the BYOK key store; the
+        ticket-26 ``settings_*`` commands read/write the typed settings.
         """
         command = parse_sidecar_command(line)
         match command:
@@ -939,6 +1099,10 @@ class CompositionApp:
                 return self.keys_remove(leg)
             case KeysProbeCommand(leg=leg):
                 return self.keys_probe(leg)
+            case SettingsStatusCommand():
+                return self.settings_status()
+            case SettingsSetCommand(field=field_name, value=value):
+                return self.settings_set(field_name, value)
             case InvalidSidecarCommand():
                 return command
             case _ as unreachable:
@@ -1050,6 +1214,10 @@ def boot(
         # First run: seed the conservative default settings so the file is
         # real for the user (and ticket 19's runbook), not merely implied.
         settings.save()
+    # Ticket 26: the snapshot this process booted with. The Settings page
+    # compares a boot-only toggle against it to decide whether the change can
+    # take effect now (no) or applies next launch.
+    settings_boot_values = settings.values.to_dict()
 
     # 2. PC Memory rebuilt at boot, never trusted from the last session
     # (ADR-0002); the planner consumes the dict form.
@@ -1284,6 +1452,15 @@ def boot(
         keys_emit=wire.write_frame,
         key_probe=seams.key_probe,
         apply_keys=apply_keys,
+        settings_store=settings,
+        settings_emit=wire.write_frame,
+        settings_paths={
+            "keys": str(keys_store.path),
+            "settings": str(settings.path),
+            "profile": str(settings.profile_path),
+            "episodes": str(episode_store.path),
+        },
+        settings_boot_values=settings_boot_values,
     )
 
     # 9. Voice capture (ticket 19): strictly behind the settings flag (default

@@ -589,6 +589,28 @@ class KeysProbeCommand:
     leg: KeyLeg
 
 
+@dataclass(frozen=True)
+class SettingsStatusCommand:
+    """The Settings page's typed-settings read (ticket 26):
+    ``{"type":"settings_status"}``. The answer is a ``settings`` frame with
+    values, the boot snapshot, the store's honest status, and real paths."""
+
+
+@dataclass(frozen=True)
+class SettingsSetCommand:
+    """Store one typed setting (ticket 26): ``{"type":"settings_set",
+    "field":…,"value":…}``.
+
+    The parser only checks the envelope (a non-empty field name and a JSON
+    scalar value); the settings store validates the field name and type and
+    returns an actionable reason. Values are never echoed into an invalid
+    reason, because a misplaced secret must not reach a log.
+    """
+
+    field: str
+    value: object
+
+
 def _parse_key_leg(value: object) -> KeyLeg | None:
     """A sidecar leg field → :class:`KeyLeg`, or ``None`` when not one of
     the three known legs (malformed values are labelled invalid, never
@@ -626,6 +648,8 @@ SidecarCommand = (
     | KeysSetCommand
     | KeysRemoveCommand
     | KeysProbeCommand
+    | SettingsStatusCommand
+    | SettingsSetCommand
     | InvalidSidecarCommand
 )
 
@@ -708,6 +732,23 @@ def parse_sidecar_command(line: object) -> SidecarCommand:
             if leg is None:
                 return _invalid_key_leg("keys_probe")
             return KeysProbeCommand(leg=leg)
+        case "settings_status":
+            return SettingsStatusCommand()
+        case "settings_set":
+            field_name = payload.get("field")
+            if not isinstance(field_name, str) or not field_name.strip():
+                return InvalidSidecarCommand(
+                    "settings_set needs a non-empty string field"
+                )
+            value = payload.get("value")
+            # The seven typed settings are booleans or enum strings. Anything
+            # else is refused at the trust boundary; the raw value is never
+            # echoed into the reason.
+            if type(value) is not bool and not isinstance(value, str):
+                return InvalidSidecarCommand(
+                    "settings_set needs a boolean or string value"
+                )
+            return SettingsSetCommand(field=field_name.strip(), value=value)
         case _:
             return InvalidSidecarCommand(f"unknown sidecar command {command_type!r}")
 
@@ -883,6 +924,11 @@ class DeferredQueue:
                     "keys command is not a queue command; it is dispatched by "
                     "the composition entry"
                 )
+            case SettingsStatusCommand() | SettingsSetCommand():
+                return InvalidSidecarCommand(
+                    "settings command is not a queue command; it is dispatched "
+                    "by the composition entry"
+                )
             case InvalidSidecarCommand():
                 return command
             case _ as unreachable:
@@ -962,6 +1008,8 @@ __all__ = [
     "QueueVoiceOutcome",
     "SequenceFinished",
     "SequenceStarted",
+    "SettingsSetCommand",
+    "SettingsStatusCommand",
     "SidecarCommand",
     "TakeNext",
     "UtteranceCommand",

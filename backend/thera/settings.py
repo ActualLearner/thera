@@ -210,7 +210,9 @@ def _coerce_field(name: str, value: Any) -> Any:
     """
     if name not in _FIELD_NAMES:
         expected = ", ".join(repr(field) for field in _FIELD_NAMES)
-        raise ValueError(f"unknown setting {name!r}; expected one of {expected}")
+        # The rejected name is arbitrary caller input: never echo it, since a
+        # key pasted into the wrong field would otherwise reach the log/UI.
+        raise ValueError(f"unknown setting field; expected one of {expected}")
 
     if name in _BOOL_FIELDS:
         if type(value) is not bool:
@@ -227,8 +229,10 @@ def _coerce_field(name: str, value: Any) -> Any:
         try:
             return enum_type(value)
         except ValueError:
+            # The value is caller input and is never echoed: a key pasted
+            # into the wrong setting must not reach the log or the page.
             raise ValueError(
-                f"setting {name!r} must be one of {allowed}, got {value!r}"
+                f"setting {name!r} must be one of {allowed}; value rejected"
             ) from None
     raise ValueError(
         f"setting {name!r} must be one of {allowed}, got {type(value).__name__}"
@@ -311,6 +315,16 @@ class SettingsStore:
     def values(self) -> SettingsValues:
         """The in-memory values (defaults when ``status`` says so)."""
         return self._values
+
+    @property
+    def profile_path(self) -> Path:
+        """Where ``rescan_pc`` writes the PC Profile (ticket 26's Data row).
+
+        Public because the Settings page names the real path; the path is a
+        setting-adjacent fact, not a secret. ``rescan_pc`` remains the only
+        writer.
+        """
+        return self._profile_path
 
     @property
     def status(self) -> SettingsStatus:

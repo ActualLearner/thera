@@ -235,7 +235,19 @@ def test_set_rejects_unknown_field(tmp_path):
     result = store.set("rescan_pc", True)
     assert result.saved is False
     assert result.reason is not None
-    assert "unknown setting 'rescan_pc'" in result.reason
+    assert "unknown setting field" in result.reason
+    # The rejected name is caller input and is never echoed: it could be a
+    # key pasted into the wrong place.
+    assert "rescan_pc" not in result.reason
+
+
+def test_invalid_value_is_never_echoed_in_the_reason(tmp_path):
+    store = _store(tmp_path)
+    result = store.set("input_modes", "sk-live-pasted-secret")
+    assert result.saved is False
+    assert result.reason is not None
+    assert "input_modes" in result.reason
+    assert "sk-live-pasted-secret" not in result.reason
 
 
 def test_invalid_set_does_not_touch_an_existing_valid_file(tmp_path):

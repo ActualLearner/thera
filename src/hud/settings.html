@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Thera — Settings</title>
+    <script src="./theme-init.js"></script>
+    <link rel="stylesheet" href="./tokens.css" />
+    <link rel="stylesheet" href="./settings.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to settings</a>
+
+    <div class="app">
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="brand-name">Thera</span>
+          <span class="brand-ver">0.1</span>
+        </div>
+
+        <nav class="nav" aria-label="Workspace">
+          <a class="nav-item" href="index.html">
+            <svg class="ico" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8h2.2l1.8-4.6L7.9 12l1.7-4H14.5"/></svg>
+            <span>Console</span>
+          </a>
+          <a class="nav-item" href="memory.html">
+            <svg class="ico" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="2.6" rx=".7"/><path d="M2.8 5.6v6.6a.8.8 0 0 0 .8.8h8.8a.8.8 0 0 0 .8-.8V5.6"/><path d="M6.4 8.4h3.2"/></svg>
+            <span>Memory</span>
+          </a>
+          <a class="nav-item" href="settings.html" aria-current="page">
+            <svg class="ico" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5h12M2 11h12"/><circle cx="6.2" cy="5" r="1.9" fill="var(--surface)"/><circle cx="10" cy="11" r="1.9" fill="var(--surface)"/></svg>
+            <span>Settings</span>
+          </a>
+        </nav>
+
+        <div class="side-block">
+          <div class="side-label">Providers</div>
+          <a class="leg-link" href="settings.html" data-rail-leg="stt">
+            <span class="dot" data-rail-dot></span><span data-rail-name>Deepgram</span><span class="leg-state" data-rail-state>reading…</span>
+          </a>
+          <a class="leg-link" href="settings.html" data-rail-leg="classifier">
+            <span class="dot" data-rail-dot></span><span data-rail-name>Groq</span><span class="leg-state" data-rail-state>reading…</span>
+          </a>
+          <a class="leg-link" href="settings.html" data-rail-leg="planner">
+            <span class="dot" data-rail-dot></span><span data-rail-name>Nebius</span><span class="leg-state" data-rail-state>reading…</span>
+          </a>
+        </div>
+
+        <div class="side-foot">
+          <button class="theme-btn" type="button" id="theme-toggle">
+            <svg class="ico ico-sun" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1v1.6M8 13.4V15M1 8h1.6M13.4 8H15M3.05 3.05l1.13 1.13M11.82 11.82l1.13 1.13M12.95 3.05l-1.13 1.13M4.18 11.82l-1.13 1.13"/></svg>
+            <svg class="ico ico-moon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 9.7A5.6 5.6 0 0 1 6.3 2.8a5.7 5.7 0 1 0 6.9 6.9Z"/></svg>
+            <span id="theme-label">Light</span>
+          </button>
+          <span class="foot-note">local only</span>
+        </div>
+      </aside>
+
+      <div class="main">
+        <header class="page-head">
+          <div class="page-title">
+            <h1>Settings</h1>
+          </div>
+          <div class="head-meta">
+            <span class="status" id="keys-status" role="status" aria-live="polite">
+              <span class="dot"></span><span data-legs-count>reading keys…</span>
+            </span>
+          </div>
+        </header>
+
+        <div class="main-scroll" id="main" tabindex="-1">
+          <div class="settings-grid">
+            <div class="settings-wrap">
+              <p class="settings-notice" id="settings-notice" role="status" aria-live="polite" hidden></p>
+
+              <p class="section-note" id="settings-note" role="status" aria-live="polite" hidden></p>
+
+              <section class="section" id="providers">
+                <div class="section-head"><h2>Providers</h2></div>
+
+                <div class="card" data-keys>
+                  <p class="section-note" id="keys-note" role="status" aria-live="polite" hidden></p>
+                  <p class="section-note" id="keys-change" role="status" aria-live="polite" hidden></p>
+
+                  <div class="provider" data-key-leg="stt">
+                    <div class="name">Speech to text <span class="env" data-key-env>DEEPGRAM_API_KEY</span></div>
+                    <div class="right">
+                      <span class="tag stop" data-key-tag>reading…</span>
+                    </div>
+                    <p class="desc"><b>Deepgram nova-3.</b> Partials cross the wire and render provisionally; the turn acts only on the committed final.</p>
+                    <div class="keyrow">
+                      <span class="key-mask is-absent" data-key-mask>reading key…</span>
+                      <span class="key-src"><span class="dot" data-key-dot></span><span data-key-source>reading…</span></span>
+                      <span class="key-probe" data-key-probe></span>
+                      <span class="key-actions">
+                        <button class="btn btn-sm" type="button" data-key-action="test">Test</button>
+                        <button class="btn btn-sm" type="button" data-key-action="replace">Replace</button>
+                        <button class="btn btn-sm btn-quiet" type="button" data-key-action="remove">Remove</button>
+                        <button class="btn btn-sm" type="button" data-key-action="connect" hidden>Connect</button>
+                      </span>
+                    </div>
+                    <p class="key-detail" data-key-detail hidden></p>
+                  </div>
+
+                  <div class="provider" data-key-leg="classifier">
+                    <div class="name">Interrupt classifier <span class="env" data-key-env>GROQ_API_KEY</span></div>
+                    <div class="right">
+                      <span class="tag stop" data-key-tag>reading…</span>
+                    </div>
+                    <p class="desc"><b>Groq · openai/gpt-oss-20b.</b> Labels are real; <span class="risk">confidence is uncalibrated</span> until the calibrated leg is available.</p>
+                    <div class="keyrow">
+                      <span class="key-mask is-absent" data-key-mask>reading key…</span>
+                      <span class="key-src"><span class="dot" data-key-dot></span><span data-key-source>reading…</span></span>
+                      <span class="key-probe" data-key-probe></span>
+                      <span class="key-actions">
+                        <button class="btn btn-sm" type="button" data-key-action="test">Test</button>
+                        <button class="btn btn-sm" type="button" data-key-action="replace">Replace</button>
+                        <button class="btn btn-sm btn-quiet" type="button" data-key-action="remove">Remove</button>
+                        <button class="btn btn-sm" type="button" data-key-action="connect" hidden>Connect</button>
+                      </span>
+                    </div>
+                    <p class="key-detail" data-key-detail hidden></p>
+                  </div>
+
+                  <div class="provider" data-key-leg="planner">
+                    <div class="name">Planner <span class="env" data-key-env>NEBIUS_API_KEY</span></div>
+                    <div class="right">
+                      <span class="tag stop" data-key-tag>reading…</span>
+                    </div>
+                    <p class="desc"><b>Nebius Token Factory.</b> Plans are action sequences, and every step is a real tool call. A missing key ends goals <b>stopped</b> with the reason named.</p>
+                    <div class="keyrow">
+                      <span class="key-mask is-absent" data-key-mask>reading key…</span>
+                      <span class="key-src"><span class="dot" data-key-dot></span><span data-key-source>reading…</span></span>
+                      <span class="key-probe" data-key-probe></span>
+                      <span class="key-actions">
+                        <button class="btn btn-sm" type="button" data-key-action="test">Test</button>
+                        <button class="btn btn-sm" type="button" data-key-action="replace">Replace</button>
+                        <button class="btn btn-sm btn-quiet" type="button" data-key-action="remove">Remove</button>
+                        <button class="btn btn-sm" type="button" data-key-action="connect" hidden>Connect</button>
+                      </span>
+                    </div>
+                    <p class="key-detail" data-key-detail hidden></p>
+                  </div>
+                </div>
+
+                <p class="footnote">Thera writes keys to <code data-keys-foot-path>~/.thera/keys.json</code> with mode 0600, never to <code>settings.json</code> or the log. A shell export wins. No <code>.env</code> loader.</p>
+              </section>
+
+              <section class="section" id="voice">
+                <div class="section-head"><h2>Voice</h2></div>
+
+                <div class="card">
+                  <div class="setting" data-setting-row="voice_capture">
+                    <div>
+                      <div class="label">Voice capture <span class="tag stop" data-setting-tag hidden></span></div>
+                      <p class="sub">The mic loop starts at boot and endpointing decides where a turn ends. Off means typed goals only; the microphone is never opened.</p>
+                    </div>
+                    <label class="switch">
+                      <input type="checkbox" data-setting-toggle="voice_capture" aria-label="Voice capture" disabled />
+                      <span class="track"></span><span class="knob"></span>
+                    </label>
+                  </div>
+
+                  <div class="setting" data-setting-row="input_modes">
+                    <div>
+                      <div class="label">Input mode <span class="tag stop">stored · not wired</span></div>
+                      <p class="sub">Hold-to-talk is the only activation the voice loop consumes. Wake-word is stored as a value only; nothing listens for it yet.</p>
+                    </div>
+                    <span class="value" data-setting-value="input_modes">reading…</span>
+                  </div>
+
+                  <div class="setting" data-setting-row="voice_verbosity">
+                    <div>
+                      <div class="label">Voice verbosity <span class="tag stop">stored · not wired</span></div>
+                      <p class="sub">Text-to-speech is not connected, so Thera never speaks. The preference is kept for the later voice-output leg.</p>
+                    </div>
+                    <span class="value" data-setting-value="voice_verbosity">reading…</span>
+                  </div>
+                </div>
+              </section>
+
+              <section class="section" id="vision">
+                <div class="section-head">
+                  <h2>Vision</h2>
+                </div>
+
+                <div class="card">
+                  <div class="setting" data-setting-row="vision_toggle">
+                    <div>
+                      <div class="label">Vision gate <span class="tag warn" data-setting-tag hidden></span></div>
+                      <p class="sub">Screenshot grounding when accessibility lookups miss. The gate is not wired in this build; the preference is stored for the later escalation loop.
+                        <button class="link" type="button" id="vision-preview">Preview the disclosure</button>
+                      </p>
+                    </div>
+                    <label class="switch">
+                      <input id="vision-toggle" type="checkbox" data-setting-toggle="vision_toggle" data-vision-gate aria-label="Vision gate" disabled />
+                      <span class="track"></span><span class="knob"></span>
+                    </label>
+                  </div>
+
+                  <div class="setting" data-setting-row="vision_needed_popup_toggle">
+                    <div>
+                      <div class="label">Canvas-app notice <span class="tag warn" data-setting-tag hidden></span></div>
+                      <p class="sub">When an app exposes no accessibility tree, show the prompt to turn vision on instead of failing silently. No consumer reads this value yet.</p>
+                    </div>
+                    <label class="switch">
+                      <input type="checkbox" data-setting-toggle="vision_needed_popup_toggle" aria-label="Canvas-app notice" disabled />
+                      <span class="track"></span><span class="knob"></span>
+                    </label>
+                  </div>
+
+                  <blockquote class="canvas-quote">The app '&lt;app&gt;' is a canvas app and doesn't support accessibility. Please turn on vision for actions on it.</blockquote>
+                </div>
+              </section>
+
+              <section class="section" id="risk">
+                <div class="section-head"><h2>Machine risk</h2></div>
+
+                <div class="card">
+                  <div class="setting" data-setting-row="prewarm_cdp">
+                    <div>
+                      <div class="label">Pre-warm Chrome DevTools <span class="env">prewarm_cdp</span> <span class="tag warn" data-setting-tag hidden></span></div>
+                      <p class="sub">Keeps a CDP connection warm for browser actions. Off leaves machines without Chrome on the spawn fallback, which is always exact.</p>
+                    </div>
+                    <label class="switch">
+                      <input type="checkbox" data-setting-toggle="prewarm_cdp" aria-label="Pre-warm Chrome DevTools" disabled />
+                      <span class="track"></span><span class="knob"></span>
+                    </label>
+                  </div>
+
+                  <div class="setting" data-setting-row="native_x11">
+                    <div>
+                      <div class="label">Pooled native X11 <span class="env">native_x11</span> <span class="tag warn" data-setting-tag hidden></span></div>
+                      <p class="sub">Reuses native calls for xdotool and wmctrl. Off keeps every action on the spawn fallback: slower, but never a silent behaviour change.</p>
+                    </div>
+                    <label class="switch">
+                      <input type="checkbox" data-setting-toggle="native_x11" aria-label="Pooled native X11 calls" disabled />
+                      <span class="track"></span><span class="knob"></span>
+                    </label>
+                  </div>
+                </div>
+                <p class="footnote">These two flags are read once at boot. A change is saved and tagged <b>applies next launch</b>; nothing is silently reconfigured mid-session.</p>
+              </section>
+
+              <section class="section" id="data">
+                <div class="section-head"><h2>Data on this machine</h2></div>
+
+                <div class="card">
+                  <div class="datarow" data-data-row="keys">
+                    <span class="k">Keys</span>
+                    <span class="p"><code data-data-path="keys">reading…</code> · <span data-keys-mode>mode …</span> · <span data-keys-stored>reading…</span></span>
+                    <button class="btn btn-sm" type="button" data-copy-path="keys">Copy path</button>
+                  </div>
+                  <div class="datarow" data-data-row="settings">
+                    <span class="k">Settings</span>
+                    <span class="p"><code data-data-path="settings">reading…</code> · 7 fields · no secrets</span>
+                    <button class="btn btn-sm" type="button" data-copy-path="settings">Copy path</button>
+                  </div>
+                  <div class="datarow" data-data-row="profile">
+                    <span class="k">Machine profile</span>
+                    <span class="p"><code data-data-path="profile">reading…</code> · rebuilt at boot</span>
+                    <button class="btn btn-sm" type="button" data-copy-path="profile">Copy path</button>
+                  </div>
+                  <div class="datarow" data-data-row="episodes">
+                    <span class="k">Episode log</span>
+                    <span class="p"><code data-data-path="episodes">reading…</code> · append-only</span>
+                    <button class="btn btn-sm" type="button" data-copy-path="episodes">Copy path</button>
+                  </div>
+                </div>
+                <p class="footnote" id="settings-corrupt-note" hidden>
+                  The settings file could not be read, so this page shows defaults as a fallback, not as the file's values. The file is left in place.
+                  <span class="mono" data-settings-reason></span>
+                </p>
+                <p class="footnote" id="settings-warnings" hidden></p>
+              </section>
+            </div>
+
+            <aside class="settings-toc" aria-label="Settings sections">
+              <div class="toc-label">On this page</div>
+              <nav>
+                <a href="#providers">Providers</a>
+                <a href="#voice">Voice</a>
+                <a href="#vision">Vision</a>
+                <a href="#risk">Machine risk</a>
+                <a href="#data">Data</a>
+              </nav>
+            </aside>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <dialog id="vision-dialog" aria-labelledby="vision-title">
+      <div class="dialog-head">
+        <h3 id="vision-title">Vision sends a screenshot of the active window</h3>
+      </div>
+      <div class="dialog-body">
+        <p>When accessibility lookups miss a control, the vision gate would capture the active window and send that frame to the configured planner's multimodal model. Frames are used for grounding only. They are not written to episode memory and never stored on disk.</p>
+        <p>Nothing is captured today: the vision gate is not wired in this build. Enabling it stores the preference for the milestone-2 escalation loop; each future capture is a planner request, and nothing is captured while the planner leg is absent.</p>
+      </div>
+      <div class="dialog-foot">
+        <span class="why">shown before the first enable</span>
+        <button class="btn" type="button" data-close-dialog>Not now</button>
+        <button class="btn btn-primary" type="button" id="vision-confirm">Store the preference</button>
+      </div>
+    </dialog>
+
+    <dialog id="key-dialog" aria-labelledby="key-title">
+      <div class="dialog-head">
+        <h3 id="key-title" data-key-title>Connect a key</h3>
+        <p class="sub" data-key-sub></p>
+      </div>
+      <div class="dialog-body">
+        <label class="key-field-label" for="key-input">API key</label>
+        <input class="input key-input" id="key-input" type="password" autocomplete="off"
+               spellcheck="false" placeholder="Paste the key" />
+        <p class="key-storage">Written to <code data-keys-dialog-path>~/.thera/keys.json</code> with mode 0600. Never written to <code>settings.json</code> or the log.</p>
+      </div>
+      <div class="dialog-foot">
+        <span class="why">tested after saving</span>
+        <button class="btn" type="button" data-close-dialog>Cancel</button>
+        <button class="btn btn-primary" type="button" id="key-save" disabled>Save &amp; test</button>
+      </div>
+    </dialog>
+
+    <dialog id="key-remove-dialog" aria-labelledby="key-remove-title">
+      <div class="dialog-head">
+        <h3 id="key-remove-title">Remove this key?</h3>
+        <p class="sub" data-key-remove-sub></p>
+      </div>
+      <div class="dialog-body">
+        <p>The stored key is deleted from <code data-keys-dialog-path>~/.thera/keys.json</code>. It cannot be recovered. Until a new key is added, this leg stays down and every turn that needs it ends <b>stopped</b> with the reason named.</p>
+      </div>
+      <div class="dialog-foot">
+        <span class="why">cannot be undone</span>
+        <button class="btn" type="button" data-close-dialog>Cancel</button>
+        <button class="btn btn-primary" type="button" id="key-remove-confirm">Remove key</button>
+      </div>
+    </dialog>
+
+    <script type="module" src="./settings.js"></script>
+  </body>
+</html>

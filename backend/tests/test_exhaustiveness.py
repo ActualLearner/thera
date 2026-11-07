@@ -34,6 +34,10 @@ from thera.composition import (
     KeysOutcome,
     KeysProbeStarted,
     KeysUnavailable,
+    SettingsChanged,
+    SettingsListed,
+    SettingsOutcome,
+    SettingsUnavailable,
     TypedGoalDropped,
     TypedGoalQueued,
     TypedGoalOutcome,
@@ -60,6 +64,8 @@ from thera.queue.deferred import (
     KeysSetCommand,
     KeysStatusCommand,
     UtteranceCommand,
+    SettingsSetCommand,
+    SettingsStatusCommand,
     parse_sidecar_command,
 )
 from thera.contracts import InterruptLabel
@@ -196,8 +202,8 @@ def test_the_interrupt_decision_union_is_closed() -> None:
 
 
 def test_the_sidecar_command_union_is_closed() -> None:
-    """Exactly the ten stdin commands; a new command line must parse into an
-    eleventh variant (and be dispatched everywhere) or this fails."""
+    """Exactly the twelve stdin commands; a new command line must parse into a
+    thirteenth variant (and be dispatched everywhere) or this fails."""
 
     variants = set(get_type_hints(parse_sidecar_command)["return"].__args__)
     assert variants == {
@@ -210,6 +216,8 @@ def test_the_sidecar_command_union_is_closed() -> None:
         KeysSetCommand,
         KeysRemoveCommand,
         KeysProbeCommand,
+        SettingsStatusCommand,
+        SettingsSetCommand,
         InvalidSidecarCommand,
     }
 
@@ -223,6 +231,8 @@ def test_the_sidecar_command_union_is_closed() -> None:
         KeysSetCommand(KeyLeg.STT, "sample-key"),
         KeysRemoveCommand(KeyLeg.PLANNER),
         KeysProbeCommand(KeyLeg.CLASSIFIER),
+        SettingsStatusCommand(),
+        SettingsSetCommand("voice_capture", True),
         InvalidSidecarCommand("reason"),
     ):
         match command:
@@ -249,6 +259,12 @@ def test_the_sidecar_command_union_is_closed() -> None:
             case KeysRemoveCommand() | KeysProbeCommand():
                 role = "keys store"
                 assert isinstance(command.leg, KeyLeg)
+            case SettingsStatusCommand():
+                role = "settings read"
+            case SettingsSetCommand(field=field_name, value=value):
+                role = "settings write"
+                assert field_name
+                assert type(value) is bool or isinstance(value, str)
             case InvalidSidecarCommand():
                 role = "degraded"
             case _ as unreachable:
@@ -257,10 +273,11 @@ def test_the_sidecar_command_union_is_closed() -> None:
 
 
 def test_the_typed_goal_outcome_surface_is_exhaustive() -> None:
-    """``stdin_command``'s outcome surface names exactly these six arms =
-    what a caller must handle to consume a stdin line (the queue outcome
-    union, invalid lines, the typed-goal outcomes, barge-in outcomes, the
-    ticket-25 episodes outcomes, and the ticket-27 keys outcomes)."""
+    """``stdin_command``'s outcome surface names exactly these arms = what a
+    caller must handle to consume a stdin line (the queue outcome union,
+    invalid lines, the typed-goal outcomes, barge-in outcomes, the ticket-25
+    episodes outcomes, the ticket-27 keys outcomes, and the ticket-26
+    settings outcomes)."""
 
     from thera.interrupts.barge_in import InterruptOutcome
     from thera.queue.deferred import (
@@ -280,6 +297,7 @@ def test_the_typed_goal_outcome_surface_is_exhaustive() -> None:
         | {InterruptRequested}
         | set(get_args(EpisodesOutcome))
         | set(get_args(KeysOutcome))
+        | set(get_args(SettingsOutcome))
     )
 
     for outcome in (
@@ -348,6 +366,35 @@ def test_the_keys_outcome_union_is_closed() -> None:
                 role = "probe off the stdin loop"
                 assert isinstance(leg, KeyLeg)
             case KeysUnavailable(reason=reason):
+                role = "labelled"
+                assert reason
+            case _ as unreachable:
+                assert_never(unreachable)
+        assert role
+
+
+def test_the_settings_outcome_union_is_closed() -> None:
+    """Ticket 26: a settings command lists, changes, or names why it could
+    not; every arm is dispatched here so a fourth fails first."""
+    assert set(get_args(SettingsOutcome)) == {
+        SettingsListed,
+        SettingsChanged,
+        SettingsUnavailable,
+    }
+    for outcome in (
+        SettingsListed(),
+        SettingsChanged(field="voice_capture", saved=True, reason=None),
+        SettingsChanged(field="voice_capture", saved=False, reason="read-only disk"),
+        SettingsUnavailable(reason="no settings frame sink wired"),
+    ):
+        match outcome:
+            case SettingsListed():
+                role = "settings read"
+            case SettingsChanged(field=field_name, saved=saved):
+                role = "settings write"
+                assert field_name
+                assert saved in (True, False)
+            case SettingsUnavailable(reason=reason):
                 role = "labelled"
                 assert reason
             case _ as unreachable:

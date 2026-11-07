@@ -30,6 +30,9 @@ from thera.composition import (
     KeysProbeStarted,
     KeysUnavailable,
     ProviderSeams,
+    SettingsChanged,
+    SettingsListed,
+    SettingsUnavailable,
     boot,
     memory_frame,
 )
@@ -1009,6 +1012,7 @@ def test_keys_status_frame_carries_sources_masks_and_counts(tmp_path, monkeypatc
         "env": "DEEPGRAM_API_KEY",
         "present": True,
         "masked": "••••••••7f2a",
+        "stored": True,
         "source": "key file",
         "last_probe": None,
     }
@@ -1018,6 +1022,7 @@ def test_keys_status_frame_carries_sources_masks_and_counts(tmp_path, monkeypatc
         "env": "GROQ_API_KEY",
         "present": True,
         "masked": "••••••••key1",
+        "stored": False,
         "source": "environment",
         "last_probe": None,
     }
@@ -1027,6 +1032,7 @@ def test_keys_status_frame_carries_sources_masks_and_counts(tmp_path, monkeypatc
         "env": "NEBIUS_API_KEY",
         "present": False,
         "masked": None,
+        "stored": False,
         "source": "absent",
         "last_probe": None,
     }
@@ -1568,3 +1574,142 @@ def test_a_probe_that_finishes_after_a_key_change_is_discarded(tmp_path, monkeyp
     planner = {leg["leg"]: leg for leg in _keys_frames(booted)[-1]["legs"]}["planner"]
     assert planner["masked"].endswith("key2")
     assert planner["last_probe"] is None, "the old key's ok must not attach to the new key"
+
+
+# ---------------------------------------------------------------------------
+# Ticket 26: the typed settings surface
+# ---------------------------------------------------------------------------
+
+
+def _settings_frames(booted: Booted) -> list[dict[str, Any]]:
+    return [
+        frame["settings"]
+        for frame in map(json.loads, booted.lines)
+        if "settings" in frame
+    ]
+
+
+def test_settings_status_frame_carries_values_snapshot_paths_and_store(tmp_path):
+    booted = _compose(tmp_path, settings={"voice_capture": False, "input_modes": "wake-word"})
+    app = booted.composition.app
+
+    outcome = app.stdin_command('{"type":"settings_status"}')
+
+    assert isinstance(outcome, SettingsListed)
+    settings = _settings_frames(booted)[-1]
+    assert settings["path"] == str(tmp_path / "settings.json")
+    assert settings["values"]["input_modes"] == "wake-word"
+    assert settings["values"]["voice_capture"] is False
+    # The boot snapshot is exactly what this process is running with.
+    assert settings["boot_values"] == settings["values"]
+    assert settings["store"] == {"status": "ok", "reason": None, "warnings": []}
+    assert settings["last_save"] is None
+    assert settings["paths"] == {
+        "keys": str(tmp_path / "keys.json"),
+        "settings": str(tmp_path / "settings.json"),
+        "profile": str(tmp_path / "pc_profile.json"),
+        "episodes": str(tmp_path / "memory" / "episodes.db"),
+    }
+    assert settings["home"] == str(Path.home())
+
+
+def test_settings_set_writes_the_file_and_keeps_the_boot_snapshot(tmp_path):
+    booted = _compose(tmp_path)
+    app = booted.composition.app
+    booted.lines.clear()
+
+    outcome = app.stdin_command(
+        '{"type":"settings_set","field":"voice_capture","value":true}'
+    )
+
+    assert isinstance(outcome, SettingsChanged)
+    assert outcome.field == "voice_capture"
+    assert outcome.saved is True
+    assert outcome.reason is None
+    settings = _settings_frames(booted)[-1]
+    assert settings["values"]["voice_capture"] is True
+    # Boot started with the default false; the page needs this difference to
+    # say "applies next launch" honestly.
+    assert settings["boot_values"]["voice_capture"] is False
+    assert settings["last_save"]["field"] == "voice_capture"
+    assert settings["last_save"]["saved"] is True
+    assert isinstance(settings["last_save"]["at"], float)
+    assert settings["last_save"]["reason"] is None
+    on_disk = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
+    assert on_disk["voice_capture"] is True
+    assert on_disk["input_modes"] == "hold-to-talk"
+
+
+def test_a_refused_settings_write_keeps_the_reason_and_the_file(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text('{"voice_capture": "yes"}', encoding="utf-8")
+    booted = _compose(tmp_path)
+    app = booted.composition.app
+
+    listed = app.stdin_command('{"type":"settings_status"}')
+    assert isinstance(listed, SettingsListed)
+    before = _settings_frames(booted)[-1]
+    assert before["store"]["status"] == "corrupt"
+    assert "voice_capture" in before["store"]["reason"]
+
+    outcome = app.stdin_command(
+        '{"type":"settings_set","field":"voice_capture","value":true}'
+    )
+
+    assert isinstance(outcome, SettingsChanged)
+    assert outcome.saved is False
+    assert outcome.reason is not None
+    settings = _settings_frames(booted)[-1]
+    assert settings["store"]["status"] == "corrupt"
+    assert settings["last_save"] == {
+        "field": "voice_capture",
+        "saved": False,
+        "at": None,
+        "reason": outcome.reason,
+    }
+    # A corrupt file is never silently overwritten.
+    assert path.read_text(encoding="utf-8") == '{"voice_capture": "yes"}'
+
+
+def test_an_invalid_settings_value_changes_nothing_and_names_the_field(tmp_path):
+    booted = _compose(tmp_path)
+    app = booted.composition.app
+
+    outcome = app.stdin_command(
+        '{"type":"settings_set","field":"input_modes","value":"telepathy"}'
+    )
+
+    assert isinstance(outcome, SettingsChanged)
+    assert outcome.saved is False
+    assert outcome.reason is not None
+    assert "input_modes" in outcome.reason
+    settings = _settings_frames(booted)[-1]
+    assert settings["values"]["input_modes"] == "hold-to-talk"
+    assert settings["last_save"]["saved"] is False
+    assert settings["last_save"]["reason"] == outcome.reason
+
+
+def test_unknown_settings_keys_are_reported_as_a_warning(tmp_path):
+    booted = _compose(tmp_path, settings={"future_flag": True})
+    app = booted.composition.app
+
+    app.stdin_command('{"type":"settings_status"}')
+
+    settings = _settings_frames(booted)[-1]
+    assert settings["store"]["warnings"] == ["unknown setting key(s) kept: future_flag"]
+    assert settings["values"]["voice_capture"] is False
+
+
+def test_settings_commands_without_a_wired_sink_degrade_honestly(tmp_path):
+    app = CompositionApp(
+        pipeline=cast(Pipeline, object()),
+        barge_in=cast(BargeInController, object()),
+        queue=DeferredQueue(),
+        settings_store=SettingsStore(path=tmp_path / "settings.json"),
+    )
+    assert app.stdin_command('{"type":"settings_status"}') == SettingsUnavailable(
+        "no settings frame sink wired"
+    )
+    assert app.stdin_command(
+        '{"type":"settings_set","field":"voice_capture","value":true}'
+    ) == SettingsUnavailable("no settings frame sink wired")

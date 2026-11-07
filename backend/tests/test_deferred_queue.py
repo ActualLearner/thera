@@ -53,6 +53,8 @@ from thera.queue.deferred import (
     QueueSnapshot,
     SequenceFinished,
     SequenceStarted,
+    SettingsSetCommand,
+    SettingsStatusCommand,
     TakeNext,
     UtteranceCommand,
     VoiceIgnored,
@@ -522,6 +524,8 @@ def test_non_queue_command_lines_never_reach_the_queue_fsm() -> None:
         '{"type":"interrupt"}',
         '{"type":"episodes","limit":5}',
         '{"type":"keys_status"}',
+        '{"type":"settings_status"}',
+        '{"type":"settings_set","field":"voice_capture","value":true}',
     ):
         outcome = queue.handle_command(line)
         assert isinstance(outcome, InvalidSidecarCommand), line
@@ -529,9 +533,37 @@ def test_non_queue_command_lines_never_reach_the_queue_fsm() -> None:
         # payload — the queue-side rejection carries no key material.
         if "keys_" in line:
             assert "keys" in outcome.reason, line
+        elif "settings_" in line:
+            assert "settings" in outcome.reason, line
         else:
             assert "composition entry" in outcome.reason, line
     assert len(queue) == 0
+
+
+def test_settings_lines_parse_a_typed_field_and_scalar_value() -> None:
+    """Ticket 26: the Settings page writes one typed field at a time."""
+    assert parse_sidecar_command('{"type":"settings_status"}') == SettingsStatusCommand()
+    assert parse_sidecar_command(
+        '{"type":"settings_set","field":"voice_capture","value":true}'
+    ) == SettingsSetCommand(field="voice_capture", value=True)
+    assert parse_sidecar_command(
+        '{"type":"settings_set","field":"input_modes","value":"wake-word"}'
+    ) == SettingsSetCommand(field="input_modes", value="wake-word")
+
+
+def test_settings_lines_reject_bad_envelopes_without_echoing_values() -> None:
+    secret = "sample-settings-secret-value"
+    for line in (
+        '{"type":"settings_set"}',
+        '{"type":"settings_set","field":"","value":true}',
+        '{"type":"settings_set","field":9,"value":true}',
+        '{"type":"settings_set","field":"voice_capture"}',
+        '{"type":"settings_set","field":"voice_capture","value":null}',
+        '{"type":"settings_set","field":"voice_capture","value":{"nested":"sample-settings-secret-value"}}',
+    ):
+        outcome = parse_sidecar_command(line)
+        assert isinstance(outcome, InvalidSidecarCommand), line
+        assert secret not in outcome.reason, line
 
 
 def test_concurrent_enqueues_never_exceed_the_cap() -> None:

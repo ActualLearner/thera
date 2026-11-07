@@ -1,6 +1,6 @@
 # 26: Settings — the truth, with BYOK
 
-**Status:** next
+**Status:** in progress — ready for review (ticket-26-settings → integration/hud-v3)
 **Blocked by:** 24 (shell + tokens) — done; BYOK key store (27) for the
 Connect path — done (`eabbb30`, `keys` frame + hot-swap)
 **Source:** approved `docs/design/mockups/settings.html`, README §4 Settings + Keys.

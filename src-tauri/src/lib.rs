@@ -31,6 +31,8 @@ pub fn run() {
             sidecar::keys_set,
             sidecar::keys_remove,
             sidecar::keys_probe,
+            sidecar::settings_status,
+            sidecar::settings_set,
         ])
         .setup(|app| {
             // The HUD starts hidden; the tray is the sole entry point.
