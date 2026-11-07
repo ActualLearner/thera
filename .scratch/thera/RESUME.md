@@ -1,6 +1,6 @@
-# Agent resume sheet (2026-10-30 refresh — v3 approved, console + memory merged)
+# Agent resume sheet (2026-11-07 refresh — v3 approved, console + memory + settings merged)
 
-Supersedes the 2026-10-29 board. **The Nebius × NVIDIA hackathon is dropped.**
+Supersedes the 2026-10-30 board. **The Nebius × NVIDIA hackathon is dropped.**
 Thera is now a general product: an ambient, voice-driven Linux desktop companion.
 The deadline is gone; the honesty rules and the merge/verification discipline stay.
 
@@ -8,7 +8,8 @@ Current state: **v3 mockups approved 2026-10-30.** The frontend is being ported 
 `integration/hud-v3` (local, not pushed) as tickets 24–29. Ticket 24 (console
 surface) is merged as `b598448`; ticket 25 (memory page) is merged as `d6df9de`;
 ticket 27 (BYOK key store) is merged as `eabbb30` (built first because ticket 26's
-Connect path depends on it). Ticket 26 (Settings + BYOK UI) is next; 28–29 follow.
+Connect path depends on it); ticket 26 (Settings + BYOK UI) is merged as `d09cb06`.
+Ticket 28 (first-run) is next; 29 follows.
 
 ## Design pivot (2026-10-29)
 
@@ -40,7 +41,7 @@ Ticket files in `.scratch/thera/issues/` are the status truth.
 |---|---|
 | 24 — console surface | **merged** `b598448` (squash of `9e803fc`): tokens, shell, transcript turns + run cards, capped queue, Queue/Send composer, Alt+M/Stop interrupt end to end, 1280×860 window. Provider block, mic toggle and Memory/Settings rows deferred because their shell commands do not exist yet — each gap is named in the ticket. |
 | 25 — memory page | **merged** `d6df9de` (squash of `4d29f3d`): backend-owned episode log (`episodes` command → `memory_frame` → `memory-event`), real rows only, derived outcome tags, unavailable vs empty as different states, skipped rows named, 200-row page with the full store total, machine profile card (no dead Rescan), live search + dialog. |
-| 26 — settings + BYOK UI | next |
+| 26 — settings + BYOK UI | **merged** `d09cb06` (squash of `7e2c500`): Settings page in the v3 shell, six sections + sticky index; per-leg key rows (`live`/`fallback`/`untested`/`rejected`/`unreachable`/`absent`/`testing…`) fed by ticket 27's `keys` frame, with real `keys_set`/`keys_probe`/`keys_remove` actions and honest 10s unconfirmed probes; `settings`/`settings_set` commands + `settings` frame (values, boot snapshot, store status, last save, real paths); boot-only `applies next launch` only for a stored difference, stored-only `stored · not wired`; Vision saved behind a disclosure and never claims capture; copy-path Data rows with the frame's real mode; Settings nav row on all three pages. |
 | 27 — BYOK backend (keys file 0600, env-wins) | **merged** `eabbb30` (squash of `2bccca5`): `thera.keys` store/resolve/probe, boot resolution for all three legs, `keys_*` sidecar commands → `keys` frame (`keys-event`) with path/store/source/mask/last-probe and separate legs-up `count` + file `stored` count; a successful set/remove hot-swaps the live STT, planner, endpointing accelerator and barge-in classifier (next turn, no restart); failed/no-op writes swap nothing; key changes and in-flight probes cannot leave a stale `ok`; Rust `SecretKey` redacts Debug and the four Tauri commands sit behind the shared guard. |
 | 28 — first-run | queued |
 | 29 — chip window | queued |
@@ -62,6 +63,21 @@ review before merge found and fixed: stale probe green after a key replace
 `KeysChanged` claiming a change on a refused write, an in-flight probe race,
 the post-replace chmod false-negative, endpointing left on the old classifier,
 and a stray `uv.lock` swept in by `git add -A` (removed before the squash).
+
+Verified at `d09cb06` (ticket 26): 211 node · 1142 pytest (1 environment skip,
+`test_capture.py:408`) · 32 cargo · mypy clean · `contracts.py` 0-line.
+Adversarial review returned SHIP with three should-fix items, all folded before
+the squash: an invalid settings value/unknown field was echoed into the log and
+page reason (a pasted key could leak; now the value/name is never echoed), an
+unrelated settings frame cleared another field's 10s confirmation timer (now
+only the confirmed field is released), and a probe/save with no answer stayed
+`testing…` forever (now a labelled 10s not-confirmed state keeps the last real
+result). Nits also folded: unknown probe status no longer coerced to
+`unreachable`, a non-`ok`/`missing` store status is unavailable rather than
+clean, a live shell bridge beats `?demo=1`, and the keys footnote is policy
+phrasing. Headless 1280×860 dark/light/absent/rejected/connect/remove shots
+checked; `[hidden]{display:none!important}` now makes deferred controls truly
+absent.
 
 ## Milestone 2 (tickets 21–23) — merged before the pivot
 
@@ -110,12 +126,10 @@ ticket files in `.scratch/thera/issues/` are status truth.
 
 ## Next actions
 
-1. **Ticket 26 (settings + BYOK UI)** — branch from `integration/hud-v3`; same
+1. **Ticket 28 (first-run page)** — branch from `integration/hud-v3`; same
    per-ticket worktree, TDD, full-suite re-runs, adversarial review, one
-   implementer for fixes, cleanup after the squash. It must add the settings
-   read/write sidecar commands (none exist yet) and consume the ticket-27
-   `keys` frame; the Settings row appears only when its page ships.
-2. Then 28 (first-run), 29 (chip).
+   implementer for fixes, cleanup after the squash.
+2. Then 29 (chip window).
 3. Live-key probes once `DEEPGRAM_API_KEY` / `GROQ_API_KEY` land;
    `classifier_probe.py --provider groq` p50/p99, then ADR-0007
    Open→Accepted.
