@@ -205,7 +205,13 @@ function countClass(root, cls) {
 
 const dom = makeDom();
 globalThis.document = dom.document;
-globalThis.location = { search: '' };
+globalThis.location = {
+  search: '',
+  replaced: [],
+  replace(url) {
+    this.replaced.push(String(url));
+  },
+};
 globalThis.localStorage = {
   store: new Map(),
   getItem(key) {
@@ -220,18 +226,29 @@ const invokeCalls = [];
 let sidecarRunning = true;
 let hudInvokeError = null;
 let statusQueryError = null;
+// Ticket 28: the first-run gate is exercised through the same bridge.
+let firstRunAnswer = undefined;
+let firstRunError = null;
+const listenChannels = [];
 
 function setTauriBridge(present) {
   globalThis.__TAURI__ = present
     ? {
         event: {
-          listen: async (_channel, _handler) => () => {},
+          listen: async (channel, _handler) => {
+            listenChannels.push(channel);
+            return () => {};
+          },
         },
         core: {
           invoke: async (cmd, args) => {
             if (cmd === 'sidecar_status') {
               if (statusQueryError !== null) throw statusQueryError;
               return { running: sidecarRunning, pid: 1234, restarts: 0, last_error: null };
+            }
+            if (cmd === 'first_run_status') {
+              if (firstRunError !== null) throw firstRunError;
+              return firstRunAnswer;
             }
             invokeCalls.push({ cmd, args });
             if (hudInvokeError !== null) throw hudInvokeError;
@@ -261,9 +278,13 @@ async function boot() {
 test.beforeEach(async () => {
   app.reset();
   invokeCalls.length = 0;
+  listenChannels.length = 0;
+  globalThis.location.replaced.length = 0;
   sidecarRunning = true;
   hudInvokeError = null;
   statusQueryError = null;
+  firstRunAnswer = undefined;
+  firstRunError = null;
   setTauriBridge(true);
   dom.document.documentElement.dataset.theme = 'dark';
   dom.document.activeElement = null;
@@ -301,6 +322,33 @@ test('without a shell bridge the composer is present but inert', async () => {
   await flush();
   assert.deepEqual(invokeCalls, []);
   assert.equal(goalInput().value, 'buy milk', 'a blocked send must not clear the box');
+});
+
+test('a missing first-run marker reroutes to the first-run page before subscribing', async () => {
+  // Ticket 28: the gate lives in app.start() for real mode only. The
+  // uncompleted marker is the honest "first boot" case: redirect instead of
+  // subscribing, so no console frame is consumed behind setup.
+  firstRunAnswer = { completed: false, path: '/home/you/.thera/first-run.json', reason: null };
+  await boot();
+  assert.deepEqual(globalThis.location.replaced, ['./first-run.html']);
+  assert.deepEqual(listenChannels, [], 'the console is not subscribed while setup is pending');
+  assert.deepEqual(invokeCalls, [], 'no sidecar query either: the page is left');
+});
+
+test('a completed first-run marker keeps the console on the console', async () => {
+  firstRunAnswer = { completed: true, path: '/home/you/.thera/first-run.json', reason: null };
+  await boot();
+  assert.deepEqual(globalThis.location.replaced, [], 'second run is not sent back to setup');
+  assert.equal(listenChannels.length, 3, 'the console subscribes normally');
+});
+
+test('a failed first-run status fails open to the console', async () => {
+  // A broken marker read must never trap the user inside setup, and must
+  // never be fabricated into "completed": the console proceeds and logs.
+  firstRunError = new Error('no Desktop Shell bridge');
+  await boot();
+  assert.deepEqual(globalThis.location.replaced, []);
+  assert.equal(listenChannels.length, 3, 'the console continues normally');
 });
 
 test('a bridge with a dead sidecar keeps the composer inert', async () => {

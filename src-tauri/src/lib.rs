@@ -4,13 +4,15 @@
 //! See `docs/ARCHITECTURE.md` and CONTEXT.md ("Desktop Shell").
 //!
 //! Module map:
-//!   - [`tray`]    tray icon + context menu (open HUD / quit)
-//!   - [`hud`]     HUD window show/hide/toggle and event emission
-//!   - [`chip`]    the ambient chip window and its global summon accelerator
-//!   - [`sidecar`] Agent Backend supervision (start / restart on death / stop)
-//!   - [`ipc`]     the frozen Rust mirror of `backend/thera/contracts.py`
+//!   - [`tray`]      tray icon + context menu (open HUD / quit)
+//!   - [`hud`]       HUD window show/hide/toggle and event emission
+//!   - [`chip`]      the ambient chip window and its global summon accelerator
+//!   - [`sidecar`]   Agent Backend supervision (start / restart on death / stop)
+//!   - [`first_run`] the first-run marker the HUD routes on (ticket 28)
+//!   - [`ipc`]       the frozen Rust mirror of `backend/thera/contracts.py`
 
 pub mod chip;
+pub mod first_run;
 pub mod hud;
 pub mod ipc;
 pub mod sidecar;
@@ -39,6 +41,8 @@ pub fn run() {
             chip::chip_set_composer,
             chip::hud_to_chip,
             chip::show_console,
+            first_run::first_run_status,
+            first_run::first_run_complete,
             hud::toggle_hud,
             sidecar::sidecar_status,
             sidecar::cancel_goal,

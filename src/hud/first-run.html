@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Thera — Before you start</title>
+    <script src="./theme-init.js"></script>
+    <link rel="stylesheet" href="./tokens.css" />
+    <link rel="stylesheet" href="./first-run.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to setup</a>
+
+    <div class="app">
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="brand-name">Thera</span>
+          <span class="brand-ver">0.1</span>
+        </div>
+
+        <nav class="setup-nav" aria-label="Setup sections">
+          <a class="setup-item is-current" id="setup-link-voice" href="#voice" data-setup-link="voice">
+            <span class="n">01</span><span>Voice</span><span class="s">optional</span>
+          </a>
+          <a class="setup-item" id="setup-link-memory" href="#memory" data-setup-link="memory">
+            <span class="n">02</span><span>Memory</span><span class="s">local</span>
+          </a>
+          <a class="setup-item" id="setup-link-providers" href="#providers" data-setup-link="providers">
+            <span class="n">03</span><span>Providers</span><span class="s">your keys</span>
+          </a>
+        </nav>
+
+        <p class="setup-note">Keys stay on this machine. No account, no sign-in, no cloud profile.</p>
+
+        <div class="side-foot">
+          <button class="theme-btn" type="button" id="theme-toggle">
+            <svg class="ico ico-sun" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1v1.6M8 13.4V15M1 8h1.6M13.4 8H15M3.05 3.05l1.13 1.13M11.82 11.82l1.13 1.13M12.95 3.05l-1.13 1.13M4.18 11.82l-1.13 1.13"/></svg>
+            <svg class="ico ico-moon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 9.7A5.6 5.6 0 0 1 6.3 2.8a5.7 5.7 0 1 0 6.9 6.9Z"/></svg>
+            <span id="theme-label">Light</span>
+          </button>
+          <span class="foot-note">local only</span>
+        </div>
+      </aside>
+
+      <div class="main">
+        <header class="page-head">
+          <div class="page-title">
+            <h1>Before you start</h1>
+          </div>
+          <div class="head-meta">
+            <span class="status">3 steps</span>
+          </div>
+        </header>
+
+        <div class="main-scroll" id="main" tabindex="-1">
+          <div class="setup-wrap">
+            <p class="section-note" id="marker-note" role="status" aria-live="polite" hidden></p>
+
+            <section class="section" id="voice">
+              <div class="section-head"><h2>Voice</h2></div>
+
+              <div class="card voice-card" id="voice-card">
+                <div class="voice-top">
+                  <div>
+                    <div class="label">Voice capture</div>
+                    <p class="sub">The microphone loop starts at boot; endpointing decides where a turn ends. Typed goals work either way.</p>
+                    <div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+                  </div>
+                  <div class="voice-side">
+                    <span class="tag warn" id="voice-tag" hidden></span>
+                    <label class="switch">
+                      <input type="checkbox" id="voice-toggle" aria-label="Enable voice capture" disabled />
+                      <span class="track"></span><span class="knob"></span>
+                    </label>
+                  </div>
+                </div>
+                <div class="voice-detail" id="voice-detail">
+                  Audio streams to <b>Deepgram nova-3</b> for transcription and is not written to disk. If the key is absent, a voice turn ends <b>stopped</b> with the reason named, and no transcript is invented.
+                </div>
+                <p class="section-note" id="voice-note" role="status" aria-live="polite" hidden></p>
+              </div>
+            </section>
+
+            <section class="section" id="memory">
+              <div class="section-head"><h2>Memory</h2></div>
+
+              <div class="card mem-card">
+                <div class="row1">
+                  <div>
+                    <div class="label">Episode log</div>
+                    <p class="sub">Every turn is appended once: what you said, what ran, what happened. The planner reaches it only through keyword search; the log is never sent raw.</p>
+                  </div>
+                  <span class="tag stop">append-only</span>
+                </div>
+                <div class="mem-path">
+                  <span class="p" id="memory-path">reading path…</span>
+                  <button class="btn btn-sm" type="button" id="memory-copy" disabled>Copy path</button>
+                </div>
+              </div>
+            </section>
+
+            <section class="section" id="providers">
+              <div class="section-head"><h2>Providers</h2></div>
+
+              <div class="card prov">
+                <div class="prov-row" data-provider-leg="stt" id="provider-stt">
+                  <span class="k"><span id="provider-stt-name">Speech</span><span class="env" id="provider-stt-env">DEEPGRAM_API_KEY</span></span>
+                  <span class="v">
+                    <b>Deepgram nova-3</b> · partials provisional, turns act on the final
+                    <span class="prov-detail" id="provider-stt-detail" hidden></span>
+                  </span>
+                  <span class="prov-actions">
+                    <span class="tag stop" id="provider-stt-tag">reading…</span>
+                    <a class="btn btn-sm" id="provider-stt-action" href="settings.html#providers" hidden>Connect</a>
+                  </span>
+                </div>
+                <div class="prov-row" data-provider-leg="classifier" id="provider-classifier">
+                  <span class="k"><span id="provider-classifier-name">Classifier</span><span class="env" id="provider-classifier-env">GROQ_API_KEY</span></span>
+                  <span class="v">
+                    <b>Groq</b> · openai/gpt-oss-20b · confidence uncalibrated
+                    <span class="prov-detail" id="provider-classifier-detail" hidden></span>
+                  </span>
+                  <span class="prov-actions">
+                    <span class="tag stop" id="provider-classifier-tag">reading…</span>
+                    <a class="btn btn-sm" id="provider-classifier-action" href="settings.html#providers" hidden>Connect</a>
+                  </span>
+                </div>
+                <div class="prov-row" data-provider-leg="planner" id="provider-planner">
+                  <span class="k"><span id="provider-planner-name">Planner</span><span class="env" id="provider-planner-env">NEBIUS_API_KEY</span></span>
+                  <span class="v">
+                    <b>Nebius Token Factory</b> · plans are real tool calls, step by step
+                    <span class="prov-detail" id="provider-planner-detail" hidden></span>
+                  </span>
+                  <span class="prov-actions">
+                    <span class="tag stop" id="provider-planner-tag">reading…</span>
+                    <a class="btn btn-sm" id="provider-planner-action" href="settings.html#providers" hidden>Connect</a>
+                  </span>
+                </div>
+              </div>
+              <p class="section-note" id="providers-note" role="status" aria-live="polite" hidden></p>
+              <p class="footnote">Keys are stored at <code>~/.thera/keys.json</code> with mode 0600, or exported in the shell. Skip this and typed goals still run; each one ends <b>stopped</b> with the missing leg named.</p>
+            </section>
+          </div>
+        </div>
+
+        <div class="setup-dock">
+          <div class="setup-dock-inner">
+            <button class="btn btn-primary" type="button" id="start-console">Start with the console →</button>
+            <a class="btn btn-ghost" href="settings.html">Open Settings</a>
+            <span class="after" id="save-note" role="status" aria-live="polite" hidden></span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="./first-run.js"></script>
+  </body>
+</html>

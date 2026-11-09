@@ -26,6 +26,7 @@ import {
   turnVision,
 } from './transcript.js';
 import { replayDemo } from './demo.js';
+import { FIRST_RUN_HREF, firstRunStatus, shouldOpenFirstRun } from './first-run-gate.js';
 
 /** Names emitted from Rust via `app.emit(...)`; see src-tauri/src/ipc.rs. */
 export const HUD_EVENT_NAME = 'hud-event';
@@ -666,6 +667,24 @@ export async function start() {
   }
 
   demoMode = false;
+  // First run (ticket 28). The marker is Desktop Shell-owned, so the gate is
+  // asked once per real boot, before any subscription. Demo and no-bridge
+  // never gate: a review harness and a bridgeless page must not reroute. A
+  // failed status read fails open to the console — the marker is never
+  // fabricated as "completed", and the reason is logged, not swallowed.
+  const tauri = /** @type {any} */ (globalThis).__TAURI__;
+  if (tauri?.core?.invoke && tauri?.event?.listen) {
+    let gate = null;
+    try {
+      gate = shouldOpenFirstRun(await firstRunStatus());
+    } catch (err) {
+      console.error('[thera-hud] first-run status unavailable; continuing to the console', err);
+    }
+    if (gate?.open === true) {
+      location.replace(gate.redirect ?? FIRST_RUN_HREF);
+      return;
+    }
+  }
   const unlisten = await connectTauri();
   if (!unlisten) {
     // The console has no state source of its own: its views come entirely
