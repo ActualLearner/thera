@@ -8,8 +8,9 @@ Current state: **v3 mockups approved 2026-10-30.** The frontend is being ported 
 `integration/hud-v3` (local, not pushed) as tickets 24–29. Ticket 24 (console
 surface) is merged as `b598448`; ticket 25 (memory page) is merged as `d6df9de`;
 ticket 27 (BYOK key store) is merged as `eabbb30` (built first because ticket 26's
-Connect path depends on it); ticket 26 (Settings + BYOK UI) is merged as `d09cb06`.
-Ticket 28 (first-run) is next; 29 follows.
+Connect path depends on it); ticket 26 (Settings + BYOK UI) is merged as `d09cb06`;
+ticket 29 (chip) as `22b5eb2`; ticket 28 (first-run) as `8c89666`.
+Code-review fixes across the whole v3 branch are folded in `d9488c2`.
 
 ## Design pivot (2026-10-29)
 
@@ -43,8 +44,8 @@ Ticket files in `.scratch/thera/issues/` are the status truth.
 | 25 — memory page | **merged** `d6df9de` (squash of `4d29f3d`): backend-owned episode log (`episodes` command → `memory_frame` → `memory-event`), real rows only, derived outcome tags, unavailable vs empty as different states, skipped rows named, 200-row page with the full store total, machine profile card (no dead Rescan), live search + dialog. |
 | 26 — settings + BYOK UI | **merged** `d09cb06` (squash of `7e2c500`): Settings page in the v3 shell, six sections + sticky index; per-leg key rows (`live`/`fallback`/`untested`/`rejected`/`unreachable`/`absent`/`testing…`) fed by ticket 27's `keys` frame, with real `keys_set`/`keys_probe`/`keys_remove` actions and honest 10s unconfirmed probes; `settings`/`settings_set` commands + `settings` frame (values, boot snapshot, store status, last save, real paths); boot-only `applies next launch` only for a stored difference, stored-only `stored · not wired`; Vision saved behind a disclosure and never claims capture; copy-path Data rows with the frame's real mode; Settings nav row on all three pages. |
 | 27 — BYOK backend (keys file 0600, env-wins) | **merged** `eabbb30` (squash of `2bccca5`): `thera.keys` store/resolve/probe, boot resolution for all three legs, `keys_*` sidecar commands → `keys` frame (`keys-event`) with path/store/source/mask/last-probe and separate legs-up `count` + file `stored` count; a successful set/remove hot-swaps the live STT, planner, endpointing accelerator and barge-in classifier (next turn, no restart); failed/no-op writes swap nothing; key changes and in-flight probes cannot leave a stale `ok`; Rust `SecretKey` redacts Debug and the four Tauri commands sit behind the shared guard. |
-| 28 — first-run | queued |
-| 29 — chip window | queued |
+| 28 — first-run | **merged** `8c89666` (squash of `88441e2`): Rust-owned marker at `~/.thera/first-run.json` (regular-file presence, atomic 0600, `THERA_FIRST_RUN_PATH` override), console gate that fails open on status errors and never redirects in demo, and the setup page over the real `settings`/`keys` frames (Voice write tagged `applies next launch`, Memory path + copy, Provider `Connect`/`Manage in Settings`). The `Ctrl+Space` dock hint appears only when `chip_status.registered` is true. |
+| 29 — chip window | **merged** `22b5eb2` (squash of `46137e7`): frameless 380×84 always-on-top chip as a second `hud-event` view (idle/listening/executing/goal), global `Ctrl+Space` via `tauri-plugin-global-shortcut` with the refusal surfaced and the hint removed, composer growth via `chip_set_composer` + real `hud_invoke`, console `Esc` → `hud_to_chip`. Chip is hidden until setup completes; pre-setup `Ctrl+Space` opens the console. Mic deferred (no live mic-toggle command); recorded in the ticket. |
 
 Verified at `b598448` (ticket 24): 110 node · 1039 pytest (1 environment skip) ·
 21 cargo · mypy clean · `contracts.py` 0-line.
@@ -78,6 +79,22 @@ clean, a live shell bridge beats `?demo=1`, and the keys footnote is policy
 phrasing. Headless 1280×860 dark/light/absent/rejected/connect/remove shots
 checked; `[hidden]{display:none!important}` now makes deferred controls truly
 absent.
+
+Verified at `d9488c2` (tickets 24–29 + code-review fixes): 271 node · 1143
+pytest (1 environment skip, `test_capture.py:408`) · 44 cargo · mypy clean ·
+`contracts.py` 0-line. Standards + Spec review findings folded: the first-run
+marker counts only a regular file, temp names are unique per write, and a
+directory never completes setup; the chip stays hidden before setup and
+`Ctrl+Space` opens the console until the marker exists; a verified
+`first_run_complete` reveals the chip; the chip composer caption/dot are teal
+while executing/goal and amber only while listening; the setup dock promises
+`Ctrl+Space` only when `chip_status.registered`; probe exceptions are redacted
+like response text (A6); `ProbeStatus` is a closed enum with `.value` at the
+frame; `HttpGet` returns the typed response protocol; `keys.json` is parsed and
+written through an msgspec schema; `EpisodeStats` is a dataclass across the
+memory→composition seam. Deferred and recorded, not hidden: the chip mic (no
+live mic-toggle command), the ticket-17 hand-parsed IPC commands, and
+page-local DRY in the theme/bridge helpers.
 
 ## Milestone 2 (tickets 21–23) — merged before the pivot
 
