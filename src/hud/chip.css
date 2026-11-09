@@ -178,7 +178,14 @@ body {
   display: flex;
   align-items: center;
   gap: 5px;
+  color: var(--faint);
+}
+.mini-composer[data-state="listening"] .m-state {
   color: var(--primary);
+}
+.mini-composer[data-state="executing"] .m-state,
+.mini-composer[data-state="goal"] .m-state {
+  color: var(--accent);
 }
 
 .mc-top .dot {

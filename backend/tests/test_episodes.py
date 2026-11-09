@@ -559,18 +559,18 @@ class TestStoreStats:
         store = _store(tmp_path)
 
         empty = store.stats()
-        assert empty["path"].endswith("episodes.db")
-        assert empty["readable"] is True
-        assert empty["count"] == 0
-        assert empty["bytes"] is not None and empty["bytes"] > 0
+        assert empty.path.endswith("episodes.db")
+        assert empty.readable is True
+        assert empty.count == 0
+        assert empty.bytes is not None and empty.bytes > 0
 
         store.append(_episode("open the file"))
         store.flush_live_window()
 
         filled = store.stats()
-        assert filled["readable"] is True
-        assert filled["count"] == 1
-        assert filled["bytes"] >= empty["bytes"]
+        assert filled.readable is True
+        assert filled.count == 1
+        assert filled.bytes >= empty.bytes
 
     def test_a_corrupt_store_reports_unreadable_instead_of_zero(self, tmp_path):
         db = tmp_path / "memory" / "episodes.db"
@@ -580,9 +580,9 @@ class TestStoreStats:
         store = EpisodeStore(path=db, clock=FakeClock())
         stats = store.stats()
 
-        assert stats["readable"] is False
-        assert stats["count"] is None
-        assert stats["reason"]
+        assert stats.readable is False
+        assert stats.count is None
+        assert stats.reason
 
 
 class TestRecentPage:
@@ -593,7 +593,7 @@ class TestRecentPage:
         store = _store(tmp_path)
         store.append(_episode("good turn"))
         store.flush_live_window()
-        assert store.stats()["count"] == 1
+        assert store.stats().count == 1
 
         # Damage the row the store itself wrote. The store never writes
         # UPDATE; an external writer (or a broken version of it) could have.

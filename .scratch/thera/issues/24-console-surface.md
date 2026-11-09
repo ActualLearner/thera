@@ -1,6 +1,6 @@
 # 24: Console — the shipped transcript, queue and composer
 
-**Status:** in progress — ready for review (ticket-24-console → integration/hud-v3)
+**Status:** merged — `b598448` (squash on `integration/hud-v3`)
 **Blocked by:** none (v3 mockups approved 2026-10-30)
 **Source:** approved `docs/design/mockups/console.html` + `docs/design/README.md` §1–4.
 

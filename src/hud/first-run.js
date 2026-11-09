@@ -30,6 +30,7 @@ import {
   voiceState,
 } from './first-run-view.js';
 import { keysSummary, settingsSummary } from './settings-view.js';
+import { shortcutHint } from './chip-view.js';
 import { demoKeysFrame, demoSettingsFrame } from './settings-demo.js';
 
 export const SETTINGS_EVENT_NAME = 'settings-event';
@@ -42,6 +43,8 @@ const LEGS = ['stt', 'classifier', 'planner'];
 let settingsState = settingsSummary(null);
 let keysState = keysSummary(null);
 let markerStatus = null;
+/** @type {{registered: boolean, accelerator: string, reason: string|null}|null} */
+let chipStatus = null;
 let demoActive = false;
 
 let settingsLoadError = null;
@@ -265,9 +268,17 @@ function renderMarker() {
 
 function renderDock() {
   const node = qs('save-note');
-  if (!node) return;
-  show(node, saveText !== null, saveText ?? '');
-  node.className = saveText === null ? 'after' : `after ${saveTone}`;
+  if (node) {
+    show(node, saveText !== null, saveText ?? '');
+    node.className = saveText === null ? 'after' : `after ${saveTone}`;
+  }
+  // The dock only promises the accelerator the shell reports as registered.
+  // A refusal (or an unread status) renders nothing rather than a dead hint.
+  const accelerator = shortcutHint(chipStatus);
+  const hint = qs('shortcut-hint');
+  if (hint) hint.hidden = accelerator === null;
+  const key = qs('shortcut-key');
+  if (key && accelerator !== null) key.textContent = accelerator;
 }
 
 function setSaveNote(text, tone = 'warn') {
@@ -349,6 +360,7 @@ export function reset() {
   settingsState = settingsSummary(null);
   keysState = keysSummary(null);
   markerStatus = null;
+  chipStatus = null;
   demoActive = false;
   settingsLoadError = null;
   keysError = null;
@@ -515,6 +527,13 @@ export async function start() {
     markerError = `Setup state unreadable — ${errorText(err)}`;
     renderAll();
   }
+  try {
+    chipStatus = await invoke('chip_status');
+  } catch {
+    // A shortcut hint is optional; an unavailable status renders no hint.
+    chipStatus = null;
+  }
+  renderDock();
 }
 
 // Auto-start only in a real DOM document; importing for tests won't boot it.

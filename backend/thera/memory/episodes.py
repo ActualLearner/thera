@@ -46,6 +46,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -140,6 +141,34 @@ def _result_from_dict(data: dict) -> StepResult:
         stderr=data.get("stderr", ""),
         reason=data.get("reason"),
     )
+
+
+@dataclass(frozen=True)
+class EpisodeStats:
+    """Real store facts for the Memory page (ticket 25).
+
+    ``readable`` is True only when the SQLite handle is usable. A corrupt or
+    unopenable store reports ``count=None`` plus a reason — never a fabricated
+    zero that would read as "no episodes yet". A typed value crosses the
+    memory→composition seam so the frame's shape is not re-derived from a raw
+    dict.
+    """
+
+    path: str
+    bytes: int | None
+    count: int | None
+    readable: bool
+    reason: str | None
+
+    def as_frame(self) -> dict[str, object]:
+        """The JSON frame shape; the one place the dict is built."""
+        return {
+            "path": self.path,
+            "bytes": self.bytes,
+            "count": self.count,
+            "readable": self.readable,
+            "reason": self.reason,
+        }
 
 
 class EpisodeStore:
@@ -357,7 +386,7 @@ class EpisodeStore:
             )
         return [ep for ep in (self._episode_from_row(r) for r in rows) if ep is not None]
 
-    def stats(self) -> dict[str, object]:
+    def stats(self) -> EpisodeStats:
         """Real store facts for the Memory page (ticket 25).
 
         ``readable`` is True only when the SQLite handle is usable. A corrupt
@@ -370,36 +399,36 @@ class EpisodeStore:
                 self._ensure_db()
                 conn = self._conn
             if conn is None:
-                return {
-                    "path": str(self.path),
-                    "bytes": None,
-                    "count": None,
-                    "readable": False,
-                    "reason": f"episode store unreadable at {self.path}",
-                }
+                return EpisodeStats(
+                    path=str(self.path),
+                    bytes=None,
+                    count=None,
+                    readable=False,
+                    reason=f"episode store unreadable at {self.path}",
+                )
             try:
                 row = conn.execute("SELECT COUNT(*) FROM episodes").fetchone()
                 count = int(row[0]) if row is not None else 0
             except sqlite3.Error:
                 self._conn = None
-                return {
-                    "path": str(self.path),
-                    "bytes": None,
-                    "count": None,
-                    "readable": False,
-                    "reason": f"episode store unreadable at {self.path}",
-                }
+                return EpisodeStats(
+                    path=str(self.path),
+                    bytes=None,
+                    count=None,
+                    readable=False,
+                    reason=f"episode store unreadable at {self.path}",
+                )
         try:
             size: int | None = self.path.stat().st_size
         except OSError:
             size = None
-        return {
-            "path": str(self.path),
-            "bytes": size,
-            "count": count,
-            "readable": True,
-            "reason": None,
-        }
+        return EpisodeStats(
+            path=str(self.path),
+            bytes=size,
+            count=count,
+            readable=True,
+            reason=None,
+        )
 
     def recent(self, limit: int = 20) -> list[Episode]:
         """The newest persisted episodes, newest first (deictic resolution).

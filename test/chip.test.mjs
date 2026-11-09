@@ -172,6 +172,7 @@ test('demo listening renders the real listening state', async () => {
   assert.equal(el.get('chip-spin').hidden, true);
   assert.equal(el.get('chip-label').hidden, false);
   assert.equal(el.get('chip-label').textContent, 'listening');
+  assert.equal(el.get('mini-composer').dataset.state, 'listening');
   // Demo never claims an accelerator it did not register.
   assert.equal(el.get('shortcut-hint').hidden, true);
   cleanup();
@@ -184,6 +185,7 @@ test('demo goal names the real transcript and opens the composer', async () => {
   assert.equal(el.get('chip-spin').hidden, false);
   assert.equal(el.get('mini-composer').hidden, false);
   assert.equal(el.get('composer-state').textContent, 'working');
+  assert.equal(el.get('mini-composer').dataset.state, 'goal');
   cleanup();
 });
 

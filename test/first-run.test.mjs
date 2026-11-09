@@ -88,6 +88,8 @@ function makeDom() {
     'providers-note',
     'start-console',
     'save-note',
+    'shortcut-hint',
+    'shortcut-key',
   ];
   for (const id of ids) registry.set(id, new FakeElement());
   for (const leg of ['stt', 'classifier', 'planner']) {
@@ -96,7 +98,14 @@ function makeDom() {
     }
   }
   // The page's initial hidden states.
-  for (const id of ['marker-note', 'voice-tag', 'voice-note', 'providers-note', 'save-note']) {
+  for (const id of [
+    'marker-note',
+    'voice-tag',
+    'voice-note',
+    'providers-note',
+    'save-note',
+    'shortcut-hint',
+  ]) {
     registry.get(id).hidden = true;
   }
   registry.get('voice-toggle').disabled = true;
@@ -119,7 +128,13 @@ function makeDom() {
 
 let caseNo = 0;
 
-function makeBridge({ status, marker, settingsError = null, keysError = null } = {}) {
+function makeBridge({
+  status,
+  marker,
+  chipStatus,
+  settingsError = null,
+  keysError = null,
+} = {}) {
   const calls = [];
   const listeners = new Map();
   const tauri = {
@@ -147,6 +162,10 @@ function makeBridge({ status, marker, settingsError = null, keysError = null } =
         if (cmd === 'settings_set') {
           if (settingsError !== null) throw settingsError;
           return undefined;
+        }
+        if (cmd === 'chip_status') {
+          if (chipStatus === undefined) throw new Error('chip status unavailable');
+          return chipStatus;
         }
         if (cmd === 'first_run_complete') return status;
         return undefined;
@@ -471,5 +490,25 @@ test('an unreadable marker is labelled, never treated as completed', async () =>
   // what the shell actually reported rather than inventing the first boot.
   assert.equal(el.get('marker-note').hidden, false);
   assert.match(el.get('marker-note').textContent, /Setup state unreadable — could not read/);
+  cleanup();
+});
+
+test('the dock promises Ctrl+Space only when the shell registered it', async () => {
+  const marker = { completed: false, path: '/home/you/.thera/first-run.json', reason: null };
+  const registered = makeBridge({
+    marker,
+    chipStatus: { registered: true, accelerator: 'Ctrl+Space', reason: null },
+  });
+  const first = await boot({ bridge: registered });
+  assert.equal(first.el.get('shortcut-hint').hidden, false);
+  assert.equal(first.el.get('shortcut-key').textContent, 'Ctrl+Space');
+  cleanup();
+
+  const refused = makeBridge({
+    marker,
+    chipStatus: { registered: false, accelerator: 'Ctrl+Space', reason: 'denied by the platform' },
+  });
+  const second = await boot({ bridge: refused });
+  assert.equal(second.el.get('shortcut-hint').hidden, true, 'a refusal is never a hint');
   cleanup();
 });

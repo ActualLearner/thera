@@ -552,12 +552,11 @@ def memory_frame(
         )
 
     stats = store.stats()
-    readable = bool(stats.get("readable"))
-    if not readable:
+    if not stats.readable:
         return (
             {
                 "memory": {
-                    "store": stats,
+                    "store": stats.as_frame(),
                     "episodes": [],
                     "total": None,
                     "skipped": 0,
@@ -565,17 +564,16 @@ def memory_frame(
                 }
             },
             EpisodesUnavailable(
-                str(stats.get("reason") or "episode store unreadable")
+                stats.reason or "episode store unreadable"
             ),
         )
 
     episodes, skipped = store.recent_page(limit)
-    raw_count = stats.get("count")
-    total: int | None = raw_count if isinstance(raw_count, int) else None
+    total = stats.count
     if skipped is None:
         # The page read itself failed. The store facts flip to unreadable with
         # a reason; the row count is preserved, never zeroed.
-        facts = dict(stats)
+        facts = stats.as_frame()
         facts["readable"] = False
         facts["reason"] = "the episode store became unreadable while reading rows"
         return (
@@ -593,7 +591,7 @@ def memory_frame(
 
     frame: dict[str, Any] = {
         "memory": {
-            "store": stats,
+            "store": stats.as_frame(),
             "episodes": [_episode_frame(episode) for episode in episodes],
             "total": total,
             "skipped": skipped,
@@ -646,7 +644,7 @@ def keys_frame(
                 "source": resolved.source.value,
                 "last_probe": (
                     {
-                        "status": probe.status,
+                        "status": probe.status.value,
                         "at": probe.at,
                         "detail": probe.detail,
                     }

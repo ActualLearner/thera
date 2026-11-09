@@ -42,7 +42,7 @@ from thera.execution.linux import LinuxController
 from thera.execution.pipeline import Pipeline
 from thera.interrupts.barge_in import BargeInController, Ignore
 from thera.keys import KeyLeg, KeyStore, ProbeResult
-from thera.memory.episodes import EpisodeStore
+from thera.memory.episodes import EpisodeStats, EpisodeStore
 from thera.memory.search import MemorySearchService
 from thera.planning.tier1 import Tier1Planner
 from thera.queue.deferred import DeferredQueue
@@ -826,13 +826,13 @@ class _MidReadStore:
 
     @staticmethod
     def stats():
-        return {
-            "path": "/tmp/episodes.db",
-            "bytes": 12,
-            "count": 1,
-            "readable": True,
-            "reason": None,
-        }
+        return EpisodeStats(
+            path="/tmp/episodes.db",
+            bytes=12,
+            count=1,
+            readable=True,
+            reason=None,
+        )
 
     @staticmethod
     def recent_page(limit):

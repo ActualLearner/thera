@@ -7,10 +7,11 @@
 //! `THERA_FIRST_RUN_PATH`, mostly for tests and review harnesses):
 //!
 //! - no marker          → `completed:false`, no reason (the honest first boot)
-//! - any readable entry → `completed:true` — presence-based; the content is
+//! - a regular file     → `completed:true` — presence-based; the content is
 //!                         not parsed, so a truncated write still counts once
 //!                         the file exists
-//! - unreadable entry   → `completed:false` with the real error named
+//! - a directory or an unreadable entry → `completed:false` with the real
+//!                         shape/read problem named
 //!
 //! `first_run_complete` creates the parent directory and writes
 //! `{"completed":true,"at":<epoch seconds>}` atomically (temp file + rename,
@@ -21,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
+use tauri::AppHandle;
 
 /// Shell env override for the marker path.
 pub const FIRST_RUN_PATH_ENV: &str = "THERA_FIRST_RUN_PATH";
@@ -86,10 +88,15 @@ pub fn first_run_path() -> Option<PathBuf> {
 pub fn status_at(path: &Path) -> FirstRunStatus {
     let path_text = path.display().to_string();
     match fs::metadata(path) {
-        Ok(_) => FirstRunStatus {
+        Ok(meta) if meta.is_file() => FirstRunStatus {
             completed: true,
             path: path_text,
             reason: None,
+        },
+        Ok(_) => FirstRunStatus {
+            completed: false,
+            path: path_text,
+            reason: Some("the first-run marker path is not a regular file".into()),
         },
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => FirstRunStatus {
             completed: false,
@@ -114,6 +121,12 @@ pub fn status_marker(path: Option<&Path>) -> FirstRunStatus {
             reason: Some("no home directory: the first-run marker cannot be located".into()),
         },
     }
+}
+
+/// Whether the first run has completed on this machine. Used by the chip to
+/// stay out of setup's way until the marker exists.
+pub fn is_complete() -> bool {
+    status_marker(first_run_path().as_deref()).completed
 }
 
 /// Write the marker atomically for one concrete path.
@@ -160,6 +173,8 @@ pub fn complete_marker(path: Option<&Path>) -> FirstRunWritten {
 /// Temp-file + rename write so a crash can never leave a half marker. The
 /// temp file carries the restrictive mode before the rename on POSIX.
 fn write_atomically(path: &Path, payload: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let name = path
         .file_name()
         .ok_or_else(|| {
@@ -167,7 +182,13 @@ fn write_atomically(path: &Path, payload: &[u8]) -> std::io::Result<()> {
         })?
         .to_string_lossy()
         .into_owned();
-    let tmp = path.with_file_name(format!(".{name}.tmp"));
+    // A fixed `.tmp` sibling would let two writers (or a stale crash) collide;
+    // the temp name is unique per process and attempt.
+    let tmp = path.with_file_name(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
     fs::write(&tmp, payload)?;
     #[cfg(unix)]
     {
@@ -185,9 +206,16 @@ pub fn first_run_status() -> FirstRunStatus {
 }
 
 /// Tauri command: write the marker. Never called by the demo harness.
+///
+/// A verified write also reveals the chip: setup is done, so the ambient
+/// surface becomes available without requiring a restart.
 #[tauri::command]
-pub fn first_run_complete() -> FirstRunWritten {
-    complete_marker(first_run_path().as_deref())
+pub fn first_run_complete(app: AppHandle) -> FirstRunWritten {
+    let written = complete_marker(first_run_path().as_deref());
+    if written.saved {
+        crate::chip::show(&app);
+    }
+    written
 }
 
 #[cfg(test)]
@@ -234,19 +262,29 @@ mod tests {
     }
 
     #[test]
-    fn any_readable_entry_counts_as_completed() {
+    fn a_file_marker_counts_as_completed() {
         let tmp = TempDir::new("present");
         // Presence-based: even a truncated or foreign payload counts, because
-        // the marker only has to exist.
+        // the marker only has to exist as a file.
         let path = tmp.path().join("first-run.json");
         fs::write(&path, "half-written").unwrap();
         let status = status_at(&path);
         assert!(status.completed);
         assert_eq!(status.reason, None);
-        // A directory at the path is still an existing entry.
+    }
+
+    #[test]
+    fn a_directory_at_the_marker_path_is_not_a_completed_run() {
+        let tmp = TempDir::new("directory");
         let dir_path = tmp.path().join("as-directory");
         fs::create_dir(&dir_path).unwrap();
-        assert!(status_at(&dir_path).completed);
+        let status = status_at(&dir_path);
+        assert!(!status.completed);
+        assert!(status
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("not a regular file"));
     }
 
     #[test]
@@ -278,9 +316,13 @@ mod tests {
             "marker content: {content}"
         );
 
-        // The temp file never survives; the final mode is restrictive.
-        let tmp_file = path.with_file_name(".first-run.json.tmp");
-        assert!(!tmp_file.exists(), "temp file must not be left behind");
+        // No temp sibling survives; the final mode is restrictive.
+        let leftovers: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files must not be left behind");
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "POSIX mode is 0600");
 

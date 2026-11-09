@@ -10,7 +10,7 @@ use serde::Serialize;
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Position};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
-use crate::hud;
+use crate::{first_run, hud};
 
 /// Label of the chip window, matching `app.windows[].label` in tauri.conf.json.
 pub const CHIP_LABEL: &str = "chip";
@@ -98,7 +98,13 @@ pub fn install(app: &AppHandle) {
         if let Err(err) = place(&window, HEIGHT_CLOSED) {
             eprintln!("[thera-shell] chip placement failed: {err}");
         }
-        let _ = window.show();
+        // Setup owns the first launch: an ambient surface that can send goals
+        // before the first-run choices would let setup be skipped entirely.
+        if first_run::is_complete() {
+            let _ = window.show();
+        } else {
+            let _ = window.hide();
+        }
     }
 
     let status = match app.global_shortcut().register(ACCELERATOR) {
@@ -135,6 +141,12 @@ pub fn hide(app: &AppHandle) {
 
 /// Show the chip if hidden, hide it if visible. This is the global shortcut.
 pub fn toggle(app: &AppHandle) {
+    // Before setup completes the accelerator opens the console (which routes
+    // to first-run) instead of a chip that could start a goal behind setup.
+    if !first_run::is_complete() {
+        hud::show(app);
+        return;
+    }
     let Some(window) = app.get_webview_window(CHIP_LABEL) else {
         return;
     };

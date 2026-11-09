@@ -274,6 +274,14 @@ section[id] {
 .setup-dock .after.warn {
   color: var(--primary);
 }
+.setup-dock .dock-hint {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--faint);
+}
 
 /* Setup keeps its state cues with ambient motion stopped. */
 @media (prefers-reduced-motion: reduce) {

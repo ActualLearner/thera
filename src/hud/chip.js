@@ -85,8 +85,8 @@ function show(node, visible, text) {
 /** Draw the current view. Never invents a label the frame did not provide. */
 function render() {
   const el = dom();
+  const view = chipPresentation(chip);
   if (el.pill) {
-    const view = chipPresentation(chip);
     el.pill.dataset.state = view.state;
     el.pill.setAttribute('aria-label', view.aria);
     show(el.dot, view.dot);
@@ -97,6 +97,9 @@ function render() {
   }
   if (el.shell) el.shell.dataset.composer = composerOpen ? 'open' : 'closed';
   show(el.composer, composerOpen);
+  // The composer caption carries the same state colour as the pill: amber
+  // only while listening, teal while executing a goal, faint when idle.
+  if (el.composer) el.composer.dataset.state = view.state;
   if (el.caption) {
     const caption =
       chip.state === 'listening'

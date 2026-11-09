@@ -515,6 +515,16 @@ def test_a_network_failure_is_unreachable_with_the_exception_class():
     assert KEY not in (result.detail or "")
 
 
+def test_an_exception_that_echoes_the_key_is_scrubbed_too():
+    # A6: the exception branch is the other path a provider/transport string
+    # reaches `detail`; the same no-key invariant applies there.
+    getter = RecordingGet(Exception(f"refused credential {KEY}"))
+    result = _probe(getter)
+    assert result.status == "unreachable"
+    assert result.detail == "Exception: refused credential ••••••••"
+    assert KEY not in (result.detail or "")
+
+
 def test_long_provider_text_is_trimmed_to_300_chars():
     getter = RecordingGet(FakeResponse(401, "x" * 900))
     result = _probe(getter)

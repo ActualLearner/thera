@@ -38,7 +38,6 @@ restarts, no green badge on paste.
 
 from __future__ import annotations
 
-import json
 import os
 import stat
 import tempfile
@@ -46,7 +45,9 @@ import time
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Mapping, Protocol
+from typing import Callable, Mapping, Protocol
+
+import msgspec
 
 #: Env var override for the keys file, mirroring ``THERA_SETTINGS_PATH``.
 KEYS_PATH_ENV = "THERA_KEYS_PATH"
@@ -76,6 +77,42 @@ LEG_PROVIDER: dict[KeyLeg, str] = {
     KeyLeg.CLASSIFIER: "Groq",
     KeyLeg.PLANNER: "Nebius Token Factory",
 }
+
+
+class _KeysFile(msgspec.Struct):
+    """The on-disk ``keys.json`` schema: three optional leg strings.
+
+    Unknown fields are ignored (a stale leg name is not corruption — the file
+    may predate the current three legs). A field that is present but not a
+    non-empty string is corruption, and ``msgspec`` reports it by name without
+    echoing the value. ``UnsetType`` distinguishes an absent field from an
+    explicit ``null``; the latter is corrupt, not "no key".
+    """
+
+    stt: str | msgspec.UnsetType = msgspec.UNSET
+    classifier: str | msgspec.UnsetType = msgspec.UNSET
+    planner: str | msgspec.UnsetType = msgspec.UNSET
+
+    def leg_values(self) -> dict[KeyLeg, str | msgspec.UnsetType]:
+        """The three known legs, in a shape the loader can iterate."""
+        return {
+            KeyLeg.STT: self.stt,
+            KeyLeg.CLASSIFIER: self.classifier,
+            KeyLeg.PLANNER: self.planner,
+        }
+
+
+def _keys_file_schema(payload: Mapping[str, str]) -> _KeysFile:
+    """Build the schema for a write; absent legs encode as omitted fields."""
+
+    def field(name: str) -> str | msgspec.UnsetType:
+        return payload.get(name, msgspec.UNSET)
+
+    return _KeysFile(
+        stt=field("stt"),
+        classifier=field("classifier"),
+        planner=field("planner"),
+    )
 
 
 class KeySource(str, Enum):
@@ -146,13 +183,27 @@ class KeySaveResult:
     reason: str | None
 
 
+class ProbeStatus(str, Enum):
+    """The one closed set of probe outcomes. No free-form status strings."""
+
+    OK = "ok"
+    REJECTED = "rejected"
+    UNREACHABLE = "unreachable"
+
+
 @dataclass(frozen=True)
 class ProbeResult:
     """One live probe: ``ok`` | ``rejected`` | ``unreachable`` at ``at``."""
 
-    status: str
+    status: ProbeStatus
     at: float
     detail: str | None
+
+    def __post_init__(self) -> None:
+        """Close the set at construction: a raw string is coerced, an
+        unrecognised one is a programming error."""
+        if not isinstance(self.status, ProbeStatus):
+            object.__setattr__(self, "status", ProbeStatus(self.status))
 
 
 def default_keys_path() -> Path:
@@ -168,17 +219,20 @@ def _os_error_detail(exc: OSError) -> str:
     return exc.strerror or str(exc) or exc.__class__.__name__
 
 
-class HttpGet(Protocol):
-    """The one probe seam: a single HTTPS GET with headers, sync."""
-
-    def __call__(self, url: str, headers: dict[str, str]) -> Any: ...
-
-
 class _ResponseLike(Protocol):
     """The one surface of a probe's response :mod:`keys` consumes."""
 
-    status_code: int
-    text: str
+    @property
+    def status_code(self) -> int: ...
+
+    @property
+    def text(self) -> str: ...
+
+
+class HttpGet(Protocol):
+    """The one probe seam: a single HTTPS GET with headers, sync."""
+
+    def __call__(self, url: str, headers: dict[str, str]) -> _ResponseLike: ...
 
 
 #: Injectable probe transport (tests stub it; production is :func:`httpx.get`).
@@ -194,10 +248,11 @@ PROBE_URLS: dict[KeyLeg, str] = {
 }
 
 
-def _default_probe_get(url: str, headers: dict[str, str]) -> Any:
+def _default_probe_get(url: str, headers: dict[str, str]) -> _ResponseLike:
     import httpx  # noqa: PLC0415 — matches the deferred-import pattern
 
-    return httpx.get(url, headers=headers, timeout=PROBE_TIMEOUT_S)
+    response = httpx.get(url, headers=headers, timeout=PROBE_TIMEOUT_S)
+    return response
 
 
 def _auth_header(leg: KeyLeg, key: str) -> str:
@@ -241,30 +296,32 @@ def probe_key(
     try:
         response: _ResponseLike = getter(url, headers)
     except Exception as exc:
-        return ProbeResult(
-            status="unreachable",
-            at=clock(),
-            detail=f"{exc.__class__.__name__}: {exc}",
+        # The exception text is provider/transport controlled; an echoed
+        # credential is scrubbed here exactly like response text is (A6: the
+        # docstring's "never part of any detail" is true of both branches).
+        detail = _collapse_and_trim(
+            _redact_key(f"{exc.__class__.__name__}: {exc}", key)
         )
+        return ProbeResult(status=ProbeStatus.UNREACHABLE, at=clock(), detail=detail)
     text = _collapse_and_trim(response.text or "")
     try:
         code = int(response.status_code)
     except (TypeError, ValueError):
         return ProbeResult(
-            status="unreachable",
+            status=ProbeStatus.UNREACHABLE,
             at=clock(),
             detail=f"probe response had no integer status: {type(response).__name__}",
         )
     if 200 <= code < 300:
-        return ProbeResult(status="ok", at=clock(), detail=None)
+        return ProbeResult(status=ProbeStatus.OK, at=clock(), detail=None)
     if code in (401, 403):
         return ProbeResult(
-            status="rejected",
+            status=ProbeStatus.REJECTED,
             at=clock(),
             detail=_redact_key(text, key) or None,
         )
     return ProbeResult(
-        status="rejected",
+        status=ProbeStatus.REJECTED,
         at=clock(),
         detail=_redact_key(f"HTTP {code}: {text}", key),
     )
@@ -440,7 +497,7 @@ class KeyStore:
             os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 fd = None  # fdopen owns the fd now
-                json.dump(payload, handle, indent=2)
+                handle.write(msgspec.json.encode(_keys_file_schema(payload)).decode("utf-8"))
                 handle.write("\n")
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -523,7 +580,7 @@ class KeyStore:
 
         mode = self._file_mode()
         try:
-            data = json.loads(text)
+            data = msgspec.json.decode(text.encode("utf-8"), type=_KeysFile)
         except RecursionError:
             self._state = KeyFileState(
                 status=KeyFileStatus.CORRUPT,
@@ -531,31 +588,29 @@ class KeyStore:
                 mode=mode,
             )
             return
-        except ValueError as exc:
+        except msgspec.ValidationError as exc:
+            # Wrong top-level shape or a wrong-typed field. msgspec names the
+            # field path (e.g. `$.stt`) and never echoes the value.
+            self._state = KeyFileState(
+                status=KeyFileStatus.CORRUPT,
+                reason=f"keys file {self._path} does not match the keys schema: {exc}",
+                mode=mode,
+            )
+            return
+        except msgspec.DecodeError as exc:
             self._state = KeyFileState(
                 status=KeyFileStatus.CORRUPT,
                 reason=f"keys file {self._path} is not valid JSON: {exc}",
                 mode=mode,
             )
             return
-        if not isinstance(data, dict):
-            self._state = KeyFileState(
-                status=KeyFileStatus.CORRUPT,
-                reason=(
-                    f"keys file {self._path} must contain a JSON object, "
-                    f"got {type(data).__name__}"
-                ),
-                mode=mode,
-            )
-            return
 
         parsed: dict[KeyLeg, str] = {}
         reason: str | None = None
-        for member in KeyLeg:
-            if member.value not in data:
+        for member, value in data.leg_values().items():
+            if value is msgspec.UNSET:
                 continue
-            value = data[member.value]
-            if not isinstance(value, str) or not value.strip():
+            if not value.strip():
                 # A wrong-typed or empty value names the field, never the
                 # value: a hostile or truncated file must not leak anything
                 # into the reason a UI shows.
