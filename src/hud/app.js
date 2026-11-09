@@ -448,6 +448,18 @@ function wireKeys() {
   if (keysWired || typeof document.addEventListener !== 'function') return;
   keysWired = true;
   document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      // Console `Esc` hands the screen to the ambient chip. There is no
+      // chip to hand to in demo mode or without the shell bridge, so the
+      // key stays inert rather than pretending something collapsed.
+      if (demoMode) return;
+      if (typeof /** @type {any} */ (globalThis).__TAURI__?.core?.invoke !== 'function') return;
+      event.preventDefault();
+      invokeShell('hud_to_chip').catch((err) => {
+        console.error('[thera-hud] hud_to_chip failed', err);
+      });
+      return;
+    }
     if (!event.altKey || String(event.key).toLowerCase() !== 'm') return;
     if (!isRunning()) return;
     event.preventDefault();

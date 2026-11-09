@@ -1,0 +1,299 @@
+/* ============================================================
+   Thera — the chip window (ticket 29).
+
+   The window itself is transparent; only the pill and the optional
+   quick composer paint. Everything is sized for a 380px-wide window
+   that is 84px tall when closed and 210px when the composer is open.
+   ============================================================ */
+
+html,
+body {
+  background: transparent;
+}
+
+body {
+  background: transparent;
+  overflow: hidden;
+  display: block;
+}
+
+.chip-shell {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 8px 10px 22px;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* ---------- the pill ---------- */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  max-width: 340px;
+  height: 36px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  backdrop-filter: blur(20px) saturate(150%);
+  color: var(--muted);
+  box-shadow: 0 14px 34px -16px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  font: 500 12px var(--font);
+  white-space: nowrap;
+  transition: border-color 0.15s var(--ease), transform 0.1s var(--ease), background 0.15s var(--ease), opacity 0.15s var(--ease);
+}
+
+.chip:active {
+  transform: scale(0.98);
+}
+
+.chip[data-state="idle"] {
+  opacity: 0.68;
+}
+.chip[data-state="idle"]:hover,
+.chip[data-state="idle"]:focus-visible {
+  opacity: 1;
+}
+
+.chip[data-state="listening"] {
+  border-color: var(--primary-line);
+  background: var(--primary-dim);
+}
+
+.chip[data-state="executing"],
+.chip[data-state="goal"] {
+  border-color: var(--accent-line);
+  background: var(--accent-dim);
+}
+
+.chip .c-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--faint);
+  flex: 0 0 auto;
+}
+
+.chip[data-state="listening"] .c-dot {
+  background: var(--primary);
+  box-shadow: 0 0 0 4px var(--primary-dim);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+.chip .bars {
+  display: flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 16px;
+}
+.chip .bars i {
+  display: block;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--faint);
+}
+.chip .bars i:nth-child(1) { height: 4px; }
+.chip .bars i:nth-child(2) { height: 7px; }
+.chip .bars i:nth-child(3) { height: 11px; }
+.chip .bars i:nth-child(4) { height: 7px; }
+.chip .bars i:nth-child(5) { height: 4px; }
+
+.chip[data-state="listening"] .bars i {
+  background: var(--primary);
+  animation: eq 0.9s ease-in-out infinite;
+}
+.chip[data-state="listening"] .bars i:nth-child(2) { animation-delay: 0.1s; }
+.chip[data-state="listening"] .bars i:nth-child(3) { animation-delay: 0.2s; }
+.chip[data-state="listening"] .bars i:nth-child(4) { animation-delay: 0.3s; }
+.chip[data-state="listening"] .bars i:nth-child(5) { animation-delay: 0.15s; }
+
+.chip .c-spin {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+  border: 1.5px solid var(--accent-line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+.chip .c-label {
+  max-width: 236px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.chip[data-state="listening"] .c-label {
+  color: var(--primary);
+  font-weight: 500;
+}
+
+.chip[data-state="executing"] .c-label,
+.chip[data-state="goal"] .c-label {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.chip[data-state="goal"] .c-label {
+  color: var(--ink);
+  font-weight: 400;
+}
+
+/* ---------- quick composer ---------- */
+.mini-composer {
+  width: 340px;
+  padding: 10px;
+  border: 1px solid var(--line-3);
+  border-radius: 13px;
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  backdrop-filter: blur(22px) saturate(150%);
+  box-shadow: var(--shadow);
+  animation: rise 0.2s var(--ease) both;
+}
+
+.mc-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px 8px;
+  font: 500 8.5px var(--mono);
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.mc-top .m-state {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--primary);
+}
+
+.mc-top .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.mc-console {
+  border: 0;
+  background: transparent;
+  color: var(--faint);
+  font: 500 8.5px var(--mono);
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  padding: 2px 4px;
+  border-radius: var(--r-xs);
+}
+.mc-console:hover {
+  color: var(--primary);
+}
+
+.mc-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.mc-row input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+}
+.mc-row input::placeholder {
+  color: var(--faint);
+}
+
+.mc-send {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--primary);
+  background: var(--primary);
+  color: var(--on-primary);
+  display: grid;
+  place-items: center;
+}
+
+.mc-note {
+  margin: 6px 2px 0;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--primary);
+}
+
+.mc-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--line);
+  font: 400 9.5px var(--mono);
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+.kbd {
+  display: inline-block;
+  padding: 1px 4px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-xs);
+  color: var(--muted);
+  font: 400 9px var(--mono);
+}
+
+.shortcut-note {
+  max-width: 340px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--primary);
+  text-align: center;
+}
+
+@keyframes pulse {
+  0%, 100% { box-shadow: 0 0 0 4px var(--primary-dim); }
+  50% { box-shadow: 0 0 0 7px transparent; }
+}
+
+@keyframes eq {
+  0%, 100% { transform: scaleY(0.55); opacity: 0.7; }
+  50% { transform: scaleY(1.35); opacity: 1; }
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Reduced motion keeps every state cue; it only stops ambient motion. */
+@media (prefers-reduced-motion: reduce) {
+  .chip,
+  .chip *,
+  .mini-composer {
+    animation: none !important;
+    transition: none !important;
+  }
+}
