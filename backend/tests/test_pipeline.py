@@ -484,9 +484,9 @@ def test_reconfigure_validates_the_shape_like_the_constructor():
     before_planner = pipeline._planner  # noqa: SLF001
 
     with pytest.raises(ValueError):
-        pipeline.reconfigure(stt=object())  # type: ignore[arg-type]
+        pipeline.reconfigure(stt=object())
     with pytest.raises(ValueError):
-        pipeline.reconfigure(planner=object())  # type: ignore[arg-type]
+        pipeline.reconfigure(planner=object())
 
     # A wrong shape swapped nothing.
     assert pipeline._stt is before_stt  # noqa: SLF001

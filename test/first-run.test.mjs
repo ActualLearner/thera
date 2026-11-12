@@ -265,8 +265,8 @@ function keysFrame(legOverrides = {}) {
         {
           ...base,
           leg: 'planner',
-          provider: 'Nebius Token Factory',
-          env: 'NEBIUS_API_KEY',
+          provider: 'Groq',
+          env: 'GROQ_API_KEY',
           ...legOverrides.leg2,
         },
       ],

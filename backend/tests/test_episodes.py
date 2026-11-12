@@ -618,7 +618,7 @@ class TestRecentPage:
             def execute(*_args, **_kwargs):
                 raise sqlite3.Error("disk I/O error")
 
-        store._conn = MidReadFailure()  # type: ignore[assignment]
+        store._conn = MidReadFailure()
 
         episodes, skipped = store.recent_page()
         assert episodes == []

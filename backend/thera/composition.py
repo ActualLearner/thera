@@ -1179,7 +1179,7 @@ def boot(
         groq_api_key: Groq fallback key (ticket 23); ``None`` →
             ``GROQ_API_KEY``, then the BYOK key file (ticket 27). Consulted
             only when no TypeSafe key resolves.
-        tier1_api_key: Nebius key; ``None`` → ``NEBIUS_API_KEY``, then the
+        tier1_api_key: Groq planner key; ``None`` → ``GROQ_API_KEY``, then the
             BYOK key file. An empty key is not a boot failure — planning
             fails honestly per turn (STOPPED + verdict record), never
             crashing the app.

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Latency smoke test for the ticket-1 vertical slice.
 
-Runs the *real* path end to end — Nebius Parakeet STT, Nemotron-Nano Tier-1
+Runs the configured path end to end — streaming STT, Groq Tier-1
 planning, LinuxController dispatch of the resulting ActionSequence — and prints
 the latency breakdown the ticket exists to measure.
 
 Usage
 -----
     cd backend
-    NEBIUS_API_KEY=... .venv/bin/python scripts/latency_smoke.py "open youtube"
+    GROQ_API_KEY=... .venv/bin/python scripts/latency_smoke.py "open youtube"
 
 Audio is required for the real STT leg. Provide a 16 kHz mono 16-bit PCM WAV:
 
@@ -31,11 +31,14 @@ import os
 import sys
 import time
 import wave
+from pathlib import Path
+
+from dotenv import load_dotenv
 
 # Allow running from the repo without an editable install.
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from thera.audio.stt import ParakeetConfig, StreamingSTT, StubParakeetTransport  # noqa: E402
+from thera.audio.stt import StreamingSTT  # noqa: E402
 from thera.execution.executor import Executor  # noqa: E402
 from thera.execution.linux import LinuxController  # noqa: E402
 from thera.execution.pipeline import DEFAULT_MIN_CONFIDENCE  # noqa: E402
@@ -56,12 +59,12 @@ def _load_wav_pcm(path: str) -> bytes:
 
 def _print_instructions() -> None:
     print(
-        "NEBIUS_API_KEY is not set — the realpath cannot run.\n"
+        "GROQ_API_KEY is not set — planning cannot run.\n"
         "\n"
         "To run the end-to-end smoke test:\n"
-        "  1. export NEBIUS_API_KEY=<your-token-factory-key>\n"
-        "  2. export NEBIUS_BASE_URL=https://api.tokenfactory.nebius.com/v1\n"
-        "     (see .env.example; NEBIUS_TIER1_MODEL and NEBIUS_STT_MODEL override defaults)\n"
+        "  1. add GROQ_API_KEY to the checkout-root .env or export it\n"
+        "  2. optionally add DEEPGRAM_API_KEY for streaming STT\n"
+        "     (see .env.example for model and URL overrides)\n"
         "  3. re-run this script, ideally with --audio <16kHz-mono-wav> for the STT leg\n"
         "\n"
         "Without credentials, run the hermetic suite instead:\n"
@@ -80,7 +83,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    if not os.getenv("NEBIUS_API_KEY"):
+    env_path = Path(os.getenv("THERA_ENV_PATH") or Path(__file__).resolve().parents[2] / ".env")
+    try:
+        load_dotenv(env_path, override=False, interpolate=False)
+    except (OSError, UnicodeError) as exc:
+        print(f"Environment file unavailable ({type(exc).__name__})", file=sys.stderr)
+    if not os.getenv("GROQ_API_KEY"):
         _print_instructions()
         return 2
 
@@ -102,10 +110,7 @@ def main(argv: list[str] | None = None) -> int:
     transcript = args.transcript
     if args.audio:
         audio = _load_wav_pcm(args.audio)
-        config = ParakeetConfig.from_env()
-        # The real transport is unimplemented pending the confirmed protocol;
-        # this is where it would be constructed: StreamingSTT(transport=Real())
-        stt = StreamingSTT(transport=StubParakeetTransport(config), config=config)
+        stt = StreamingSTT.from_env()
         start = time.perf_counter()
         try:
             transcript = stt.transcribe(audio)

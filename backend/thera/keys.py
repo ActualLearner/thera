@@ -3,9 +3,10 @@
 Three legs, one key each — a leg never borrows another leg's key. Keys are
 stored in ``~/.thera/keys.json`` (mode ``0600``, atomic write, flat JSON
 object ``{"stt": …, "classifier": …, "planner": …}``) or handed in through
-the environment (``DEEPGRAM_API_KEY`` / ``GROQ_API_KEY`` / ``NEBIUS_API_KEY``).
-There is deliberately no ``.env`` loader and no keyring dependency — the same
-env-or-file rule every other key in Thera follows.
+the environment (``DEEPGRAM_API_KEY`` for speech, ``GROQ_API_KEY`` for planning
+and the legacy classifier fallback).
+The desktop entry loads a literal ``.env`` file before boot; this module
+resolves the resulting environment and the key file without a keyring.
 
 Resolution order :func:`resolve_key` implements (the design doc's § Keys):
 an explicit argument → the shell environment → the key file → absent. The
@@ -68,14 +69,14 @@ class KeyLeg(str, Enum):
 LEG_ENV: dict[KeyLeg, str] = {
     KeyLeg.STT: "DEEPGRAM_API_KEY",
     KeyLeg.CLASSIFIER: "GROQ_API_KEY",
-    KeyLeg.PLANNER: "NEBIUS_API_KEY",
+    KeyLeg.PLANNER: "GROQ_API_KEY",
 }
 
 #: The provider each leg talks to (user-facing row label).
 LEG_PROVIDER: dict[KeyLeg, str] = {
     KeyLeg.STT: "Deepgram",
     KeyLeg.CLASSIFIER: "Groq",
-    KeyLeg.PLANNER: "Nebius Token Factory",
+    KeyLeg.PLANNER: "Groq",
 }
 
 
@@ -244,7 +245,7 @@ PROBE_TIMEOUT_S = 10.0
 PROBE_URLS: dict[KeyLeg, str] = {
     KeyLeg.STT: "https://api.deepgram.com/v1/auth/token",
     KeyLeg.CLASSIFIER: "https://api.groq.com/openai/v1/models",
-    KeyLeg.PLANNER: "https://api.tokenfactory.nebius.com/v1/models",
+    KeyLeg.PLANNER: "https://api.groq.com/openai/v1/models",
 }
 
 

@@ -368,8 +368,8 @@ function keysFrame(overrides = {}) {
         }),
         leg({
           leg: 'planner',
-          provider: 'Nebius Token Factory',
-          env: 'NEBIUS_API_KEY',
+          provider: 'Groq',
+          env: 'GROQ_API_KEY',
           masked: '••••••••9b02',
         }),
       ],
@@ -783,7 +783,7 @@ test('Remove is two-step and only the confirmation sends keys_remove', async () 
   assert.equal(h.page.removeDialog.open, true);
   assert.match(
     q(h.page, '[data-key-remove-sub]').textContent,
-    /Nebius Token Factory · ••••••••9b02 · key file/,
+    /Groq · ••••••••9b02 · key file/,
   );
   assert.equal(invoked(h, 'keys_remove').length, 0);
 

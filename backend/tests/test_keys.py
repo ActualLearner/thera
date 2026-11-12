@@ -236,12 +236,12 @@ def test_set_replaces_a_corrupt_file_by_design(tmp_path):
 def test_set_refuses_invalid_input_without_echoing_the_key(tmp_path):
     store = KeyStore(tmp_path / "keys.json")
     # A leg that is not a KeyLeg fails validation, named without echo.
-    result = store.set("stt", "sample-a")  # type: ignore[arg-value]
+    result = store.set("stt", "sample-a")
     assert result.saved is False
     assert result.reason is not None
     assert "sample-a" not in result.reason
     for bad_key in ["", "   ", None, 42]:
-        result = store.set(KeyLeg.STT, bad_key)  # type: ignore[arg-value]
+        result = store.set(KeyLeg.STT, bad_key)
         assert result.saved is False
         assert result.reason is not None
         assert result.reason != ""  # the reason is a real sentence
@@ -356,6 +356,18 @@ def test_the_file_leg_resolves_when_env_is_empty(tmp_path):
     assert resolved.source is KeySource.KEY_FILE
 
 
+def test_planner_groq_environment_overrides_its_stored_key(tmp_path):
+    path = tmp_path / "keys.json"
+    _write_keys(path, 0o600, {"planner": "stored-planner-key"})
+
+    resolved = resolve_key(
+        KeyLeg.PLANNER, store=KeyStore(path), environ={"GROQ_API_KEY": "groq-env-key"}
+    )
+
+    assert resolved.key == "groq-env-key"
+    assert resolved.source is KeySource.ENVIRONMENT
+
+
 def test_nothing_to_resolve_is_an_honest_absent(tmp_path):
     path = tmp_path / "keys.json"
     with_store = resolve_key(KeyLeg.STT, store=KeyStore(path), environ={})
@@ -382,12 +394,12 @@ def test_the_leg_env_mapping_is_the_documented_triplet():
     assert LEG_ENV == {
         KeyLeg.STT: "DEEPGRAM_API_KEY",
         KeyLeg.CLASSIFIER: "GROQ_API_KEY",
-        KeyLeg.PLANNER: "NEBIUS_API_KEY",
+        KeyLeg.PLANNER: "GROQ_API_KEY",
     }
     assert LEG_PROVIDER == {
         KeyLeg.STT: "Deepgram",
         KeyLeg.CLASSIFIER: "Groq",
-        KeyLeg.PLANNER: "Nebius Token Factory",
+        KeyLeg.PLANNER: "Groq",
     }
 
 
@@ -453,7 +465,7 @@ def test_the_probe_urls_are_the_three_provider_checks():
     assert PROBE_URLS == {
         KeyLeg.STT: "https://api.deepgram.com/v1/auth/token",
         KeyLeg.CLASSIFIER: "https://api.groq.com/openai/v1/models",
-        KeyLeg.PLANNER: "https://api.tokenfactory.nebius.com/v1/models",
+        KeyLeg.PLANNER: "https://api.groq.com/openai/v1/models",
     }
 
 

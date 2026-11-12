@@ -64,8 +64,8 @@ export function demoKeysFrame(mode = 'ok', now = Date.now() / 1000) {
           }),
           demoLeg({
             leg: 'planner',
-            provider: 'Nebius Token Factory',
-            env: 'NEBIUS_API_KEY',
+            provider: 'Groq',
+            env: 'GROQ_API_KEY',
             present: false,
             masked: null,
             source: 'absent',
@@ -91,8 +91,8 @@ export function demoKeysFrame(mode = 'ok', now = Date.now() / 1000) {
           }),
           demoLeg({
             leg: 'planner',
-            provider: 'Nebius Token Factory',
-            env: 'NEBIUS_API_KEY',
+            provider: 'Groq',
+            env: 'GROQ_API_KEY',
             present: true,
             masked: '••••••••9b02',
             probe:

@@ -9,10 +9,12 @@ from its own directory, not by assuming a fixed depth of dirnames.
 from __future__ import annotations
 
 import os
+import importlib.util
 import random
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -80,7 +82,7 @@ def test_foreign_placement_reports_not_found() -> None:
         shutil.rmtree(tmp_script.parent)
 
 
-def test_real_placement_boots_real_backend_keyless() -> None:
+def test_real_placement_boots_real_backend_keyless(tmp_path: Path) -> None:
     """Driver-faithful spawn: the copy at its REAL `tauri dev` placement boots
     the real composition keyless (honest `DEGRADED` lines) and serves the
     sidecar protocol; never the placeholder fallback."""
@@ -89,15 +91,64 @@ def test_real_placement_boots_real_backend_keyless() -> None:
     TARGET_DEBUG.mkdir(parents=True, exist_ok=True)
     copy = _copy_standin_to(TARGET_DEBUG / "thera-backend")  # git-ignored; overwrite, never delete
     with open(os.devnull, "rb") as devnull:
+        env = dict(os.environ)
+        for key in ("GROQ_API_KEY", "NEBIUS_API_KEY", "DEEPGRAM_API_KEY", "TYPESAFE_API_KEY"):
+            env.pop(key, None)
+        env["THERA_ENV_PATH"] = str(tmp_path / "missing.env")
         result = subprocess.run(
             [str(copy)],
             stdin=devnull,
             capture_output=True,
             text=True,
             timeout=60,
+            env=env,
         )
     stderr = result.stderr
     assert result.returncode == 0, result.stderr
     assert "[thera-backend] real backend up — serving sidecar protocol" in stderr
     assert "classifier: DEGRADED — no TYPESAFE_API_KEY" in stderr
     assert "placeholder" not in stderr
+
+
+@pytest.mark.parametrize(
+    "file_value,exported,expected",
+    [
+        ("key-from-dotenv", None, "key-from-dotenv"),
+        ("key-from-dotenv", "exported-key", "exported-key"),
+        ("${PREEXISTING_SECRET}", None, "${PREEXISTING_SECRET}"),
+        (b"\xff", None, None),
+    ],
+)
+def test_sidecar_loads_the_explicit_env_file_before_boot(
+    tmp_path, monkeypatch, file_value, exported, expected
+):
+    spec = importlib.util.spec_from_file_location("thera_test_entry", MARKER)
+    assert spec is not None and spec.loader is not None
+    entry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(entry)
+    env_file = tmp_path / "thera.env"
+    if isinstance(file_value, bytes):
+        env_file.write_bytes(file_value)
+    else:
+        env_file.write_text(f'GROQ_API_KEY="{file_value}"\n', encoding="utf-8")
+    monkeypatch.setenv("THERA_ENV_PATH", str(env_file))
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setenv("PREEXISTING_SECRET", "must-not-expand")
+    if exported is not None:
+        monkeypatch.setenv("GROQ_API_KEY", exported)
+    seen: list[str | None] = []
+
+    def record_boot(**kwargs):
+        seen.append(os.environ.get("GROQ_API_KEY"))
+        return SimpleNamespace(
+            planner=SimpleNamespace(api_key=seen[-1]),
+            warm=None, x11_pool=None,
+            settings=SimpleNamespace(values=SimpleNamespace(voice_capture=False)),
+            app=object(),
+        )
+
+    monkeypatch.setattr(entry, "boot", record_boot)
+    monkeypatch.setattr(entry, "serve", lambda app: None)
+
+    assert entry.main([]) == 0
+    assert seen == [expected]

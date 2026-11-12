@@ -79,8 +79,8 @@ function keysFrame(overrides = {}, legOverrides = {}) {
         {
           ...base,
           leg: 'planner',
-          provider: 'Nebius Token Factory',
-          env: 'NEBIUS_API_KEY',
+          provider: 'Groq',
+          env: 'GROQ_API_KEY',
           ...legOverrides.leg2,
         },
       ],
@@ -175,13 +175,13 @@ test('memory: an absent path is labelled and not copyable', () => {
 test('providers: an absent leg offers Connect to the settings page with the env named', () => {
   const summary = keysSummary(keysFrame());
   const row = providerRow(summary.legs.find((leg) => leg.leg === 'planner'));
-  assert.equal(row.env, 'NEBIUS_API_KEY');
+  assert.equal(row.env, 'GROQ_API_KEY');
   assert.equal(row.tag, 'absent');
   assert.equal(row.tone, 'stop');
   assert.equal(row.connect, true);
   assert.equal(row.manage, false, 'nothing to manage when no key exists');
   assert.equal(row.href, PROVIDERS_HREF);
-  assert.equal(row.provider, 'Nebius Token Factory');
+  assert.equal(row.provider, 'Groq');
 });
 
 test('providers: a present leg says Manage in Settings with its real leg state', () => {

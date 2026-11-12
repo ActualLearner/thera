@@ -72,8 +72,8 @@ function keysFrame(overrides = {}) {
         }),
         leg({
           leg: 'planner',
-          provider: 'Nebius Token Factory',
-          env: 'NEBIUS_API_KEY',
+          provider: 'Groq',
+          env: 'GROQ_API_KEY',
           present: true,
           masked: '••••••••9b02',
           stored: true,
@@ -259,7 +259,7 @@ test('a stored key change is named, and a refusal keeps its reason', () => {
     keysFrame({ last_change: { leg: 'planner', action: 'set', changed: true, reason: null } }),
   );
   assert.equal(keysChangeNote(stored).tone, 'ok');
-  assert.match(keysChangeNote(stored).text, /Nebius Token Factory/);
+  assert.match(keysChangeNote(stored).text, /Groq/);
   assert.match(keysChangeNote(stored).text, /Stored/);
 
   const refused = keysSummary(

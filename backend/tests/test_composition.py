@@ -525,7 +525,7 @@ def test_degraded_no_key_typed_path_reports_honest_failure(tmp_path):
     chats = _chat_records(booted)
     assert [record["kind"] for record in chats] == ["transcript", "verdict"]
     assert chats[-1]["succeeded"] is False
-    assert "NEBIUS_API_KEY" in (chats[-1]["detail"] or "")
+    assert "GROQ_API_KEY" in (chats[-1]["detail"] or "")
 
 
 # ---------------------------------------------------------------------------
@@ -842,7 +842,7 @@ class _MidReadStore:
 def test_a_mid_read_failure_is_a_read_failure_never_an_empty_page():
     """Ticket 25 review: when the page read dies, the store facts flip to
     unreadable with a reason and the count is preserved, not zeroed."""
-    frame, outcome = memory_frame(_MidReadStore(), None, 50)  # type: ignore[arg-type]
+    frame, outcome = memory_frame(_MidReadStore(), None, 50)
 
     assert isinstance(outcome, EpisodesUnavailable)
     memory = frame["memory"]
@@ -996,7 +996,7 @@ def test_keys_status_frame_carries_sources_masks_and_counts(tmp_path, monkeypatc
     outcome = app.stdin_command('{"type":"keys_status"}')
 
     assert isinstance(outcome, KeysListed)
-    assert outcome.count == 2
+    assert outcome.count == 3
     keys = _keys_frames(booted)[-1]
     assert keys["path"] == str(tmp_path / "keys.json")
     assert keys["store"] == {"status": "ok", "reason": None, "mode": "0600"}
@@ -1028,17 +1028,17 @@ def test_keys_status_frame_carries_sources_masks_and_counts(tmp_path, monkeypatc
     }
     assert planner == {
         "leg": "planner",
-        "provider": "Nebius Token Factory",
-        "env": "NEBIUS_API_KEY",
-        "present": False,
-        "masked": None,
+        "provider": "Groq",
+        "env": "GROQ_API_KEY",
+        "present": True,
+        "masked": "••••••••key1",
         "stored": False,
-        "source": "absent",
+        "source": "environment",
         "last_probe": None,
     }
-    assert keys["count"] == 2
+    assert keys["count"] == 3
     # The file holds one key (stt); the classifier is env-only, so the Data
-    # block's "N stored" must say 1 even though two legs are up.
+    # block's "N stored" must say 1 even though three legs have keys.
     assert keys["stored"] == 1
     # No leg's full key travels the wire — the mask is the only rendering.
     all_json = json.dumps(booted.lines)
@@ -1556,7 +1556,7 @@ def test_a_probe_that_finishes_after_a_key_change_is_discarded(tmp_path, monkeyp
         # The user replaces the key while the (possibly 10 s) request runs.
         app = holder["app"]
         assert hasattr(app, "stdin_command")
-        app.stdin_command(  # type: ignore[union-attr]
+        app.stdin_command(
             '{"type":"keys_set","leg":"planner","key":"newer-planner-key2"}'
         )
         return ProbeResult(status="ok", at=1_700_000_000.0, detail=None)
