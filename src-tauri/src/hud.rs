@@ -54,10 +54,7 @@ pub fn emit(app: &AppHandle, event: &HudEvent) {
 
 /// Push any serializable payload over a named channel. Best-effort like
 /// [`emit`].
-pub fn emit_on<T: serde::Serialize>(app: &AppHandle, channel: &str, payload: &T)
-where
-    T: serde::Serialize,
-{
+pub fn emit_on<T: serde::Serialize>(app: &AppHandle, channel: &str, payload: &T) {
     if let Err(err) = app.emit(channel, payload) {
         eprintln!("[thera-shell] failed to emit {channel}: {err}");
     }
