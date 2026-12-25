@@ -6,6 +6,7 @@ Run with `scripts/check app`, which says which build THERA_APP points to.
 import asyncio
 import json
 import os
+import re
 import signal
 import sqlite3
 from collections.abc import AsyncIterator
@@ -122,16 +123,28 @@ async def test_from_a_typed_goal_to_the_tray(
     assert await asyncio.wait_for(second.wait(), 10) == 0
     await until(lambda: app.is_shown("Thera chip"))
 
-    children = [int(pid) for pid in children_of(process.pid)]
-    assert children
-    process.send_signal(signal.SIGKILL)
-    await process.wait()
-    await until(lambda: not any(is_alive(pid) for pid in children))
+    # The backend never outlives the shell, however that ends. (An AppImage has a launcher
+    # around the shell, so the shell is whoever started the backend.)
+    [(backend, shell)] = [
+        (pid, parent) for pid, parent in descendants(process.pid) if is_backend(pid)
+    ]
+    os.kill(shell, signal.SIGKILL)
+    await until(lambda: not is_alive(backend))
+    await asyncio.wait_for(process.wait(), 10)
 
 
-def children_of(pid: int) -> list[str]:
-    tasks = Path(f"/proc/{pid}/task")
-    return [child for task in tasks.iterdir() for child in (task / "children").read_text().split()]
+def descendants(pid: int) -> list[tuple[int, int]]:
+    """Every process below this one, each with its parent."""
+    found = []
+    for task in Path(f"/proc/{pid}/task").iterdir():
+        for child in map(int, (task / "children").read_text().split()):
+            found += [(child, pid), *descendants(child)]
+    return found
+
+
+def is_backend(pid: int) -> bool:
+    command = Path(f"/proc/{pid}/cmdline").read_bytes()
+    return re.search(rb"thera-backend|-m\0thera", command) is not None
 
 
 def is_alive(pid: int) -> bool:

@@ -41,6 +41,8 @@ def test_only_a_plain_yes_is_a_yes(text: str, meaning: str) -> None:
         ("After that, close my notes.", Heard("later", "Close my notes.")),
         ("and then open YouTube", Heard("later", "Open YouTube")),
         ("Open my notes", Heard("later", "Open my notes")),
+        ("Next song", Heard("later", "Next song")),
+        ("Next, open YouTube", Heard("later", "Open YouTube")),
     ],
 )
 def test_sentences_said_while_busy(text: str, heard: Heard) -> None:

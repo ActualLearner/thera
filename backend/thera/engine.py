@@ -35,7 +35,7 @@ class PlansGoals(Protocol):
         self,
         goal: str,
         snapshot: Snapshot,
-        earlier: Sequence[str] = (),
+        earlier: Sequence[Turn] = (),
         attempt: Attempt | None = None,
     ) -> Plan: ...
 
@@ -237,9 +237,13 @@ class _Goal:
             except StepFailed as failure:
                 if attempt is not None:
                     raise
+                states = [
+                    (f"{s.action} {s.target}", v.state)
+                    for s, v in zip(plan.steps, views, strict=True)
+                ]
                 attempt = Attempt(
-                    done=tuple(step.label for step in turn.steps if step.state == "done"),
-                    failed=next((s.label for s in views if s.state == "failed"), "the plan"),
+                    done=tuple(step for step, state in states if state == "done"),
+                    failed=next((step for step, state in states if state == "failed"), "the plan"),
                     reason=str(failure),
                 )
                 turn.state = "retrying"

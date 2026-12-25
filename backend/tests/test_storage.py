@@ -65,13 +65,11 @@ def test_turns_can_be_forgotten(history: HistoryStore, tmp_path: Path) -> None:
 
 
 def test_recall_brings_recent_and_related_goals(history: HistoryStore) -> None:
-    history.add(turn(0, "open the budget sheet", steps=[StepView("Open ~/budget.ods", "done")]))
+    history.add(turn(0, "open the budget sheet"))
     for number in range(1, 10):
         history.add(turn(number, f"play song {number}"))
-    lines = history.recall("open the budget again", recent=2)
-    assert len(lines) == 3
-    assert "“open the budget sheet” → done: Open ~/budget.ods" in lines[0]
-    assert "song 9" in lines[2]
+    recalled = history.recall("open the budget again", recent=2)
+    assert goals(recalled) == ["open the budget sheet", "play song 8", "play song 9"]
 
 
 def test_settings_are_saved_and_checked(tmp_path: Path) -> None:

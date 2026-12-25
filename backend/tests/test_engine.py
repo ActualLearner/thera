@@ -151,7 +151,7 @@ async def test_a_failed_step_gets_one_new_plan_for_the_rest(bench: Bench) -> Non
     assert [step.state for step in turn.steps] == ["done", "failed", "done"]
     attempt = bench.planner.attempts[1]
     assert attempt is not None
-    assert (attempt.done, attempt.failed) == (("Open Notes",), "Open Firefox")
+    assert (attempt.done, attempt.failed) == (("open_app Notes",), "open_app Firefox")
 
 
 async def test_a_second_failure_is_final(bench: Bench) -> None:
@@ -257,5 +257,4 @@ async def test_the_planner_hears_about_earlier_goals(bench: Bench) -> None:
     await bench.ended()
     bench.engine.submit("go back")
     await bench.ended()
-    assert "show me the offers" in bench.planner.earlier[1][0]
-    assert "Switch to Weekly offers" in bench.planner.earlier[1][0]
+    assert [turn.goal for turn in bench.planner.earlier[1]] == ["show me the offers"]
