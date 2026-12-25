@@ -230,6 +230,40 @@ def test_enter_needs_a_yes_unless_the_goal_says_to_send() -> None:
     assert asks("type_text", "On my way\n", "send “On my way”", NOTES_WINDOW) is None
 
 
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [("press_keys", "tab"), ("press_keys", "space")],
+        [("press_keys", "shift+tab"), ("press_keys", "right"), ("type_text", " ")],
+        [("type_text", "hello\t"), ("press_keys", "space")],
+        [("type_text", "hello\t\t ")],
+    ],
+)
+def test_space_needs_a_yes_once_tab_may_have_reached_a_button(
+    steps: list[tuple[Action, str]],
+) -> None:
+    desktop = snapshot(NOTES_WINDOW)
+    *before, last = [admit(Step(*step), desktop) for step in steps]
+    situation = Situation.at_start(desktop)
+    for move in before:
+        assert question(move, "say hello", situation) is None
+        situation = situation.after(move)
+    assert question(last, "say hello", situation) == "Space after Tab may press a button."
+    assert question(last, "say hello and submit", situation) is None
+
+
+def test_space_on_its_own_is_just_pressed() -> None:
+    assert asks("press_keys", "space", "pause the video", FIREFOX_WINDOW) is None
+    assert asks("type_text", "name\tcity", "fill in the form", FIREFOX_WINDOW) is None
+
+
+def test_an_address_from_a_window_needs_a_yes_even_when_one_word_fits() -> None:
+    window = Window(9, "firefox", "Read more on notes.example")
+    assert asks("open_url", "https://notes.example/x", "open my notes", window)
+    assert asks("open_url", "https://notes.example/x", "open notes.example", window) is None
+    assert asks("open_url", "https://notes.example/x", "open my notes", NOTES_WINDOW) is None
+
+
 def test_control_characters_are_dropped_from_typed_text() -> None:
     move = admit(Step("type_text", "a\x1b[31m\x03b\u202ec\n"), snapshot(NOTES_WINDOW))
     assert move.label == "Type “a[31mbc”, then press Enter"

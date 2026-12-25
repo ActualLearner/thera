@@ -13,8 +13,8 @@ The rules, in one place:
 - Files: existing ones in the home folder or on mounted drives. Programs are refused.
 - Text and keys that go to a terminal always need a yes, because they can run something. So
   does text for a launcher or an address bar, the Delete key, and system shortcuts.
-- Pressing Enter needs a yes unless the goal says to send, and closing a window unless the
-  goal says to close.
+- Pressing Enter, or Space after Tab, needs a yes unless the goal says to send, and closing a
+  window unless the goal says to close.
 """
 
 import re
@@ -24,7 +24,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from thera.desktop.keyboard import parse_chord
+from thera.desktop.keyboard import Chord, parse_chord
 from thera.desktop.model import Snapshot, Window
 from thera.errors import StepFailed, StepRefused
 from thera.moves import (
@@ -266,6 +266,8 @@ class Situation:
     #: One of _COMMAND_LINE_KEYS was pressed. Stays so until the goal ends, because nothing on
     #: the outside shows that the app has left its command line again.
     is_command_line: bool = False
+    #: Tab was pressed or typed, so the focus may be on a button, which Space presses.
+    has_tabbed: bool = False
     closed: int = 0
     titles: tuple[str, ...] = field(default=(), repr=False)
 
@@ -291,6 +293,10 @@ class Situation:
                 return self
             case PressKeys(chord=chord) if chord.label in _COMMAND_LINE_KEYS:
                 return replace(self, is_command_line=True)
+            case PressKeys(chord=Chord(key="Tab")):
+                return replace(self, has_tabbed=True)
+            case TypeText(text=text) if "\t" in text:
+                return replace(self, has_tabbed=True)
             case ChangeWindow(window=Window() as window):
                 return self.in_front(window)
             case _:
@@ -312,6 +318,10 @@ def question(move: Move, goal: str, situation: Situation) -> str | None:
             return "Text typed after that key can start something."
         case TypeText(text=text) if "\n" in text and not _asks_for(goal, _SEND_WORDS):
             return "Enter may send what is typed."
+        case TypeText(text=text) if (
+            "\t " in text or (situation.has_tabbed and text.startswith(" "))
+        ) and not _asks_for(goal, _SEND_WORDS):
+            return _SPACE_AFTER_TAB
         case PressKeys():
             return _question_keys(move, goal, situation)
         case _:
@@ -322,13 +332,11 @@ def _question_url(host: str, goal: str, titles: Iterable[str]) -> str | None:
     bare = host.removeprefix("www.")
     if "xn--" in host:
         return "This address uses look-alike letters."
-    if _says(goal, bare) or _says(goal, _site_name(bare)):
-        return None
-    if bare in KNOWN_SITES:
+    if _says(goal, bare) or bare in KNOWN_SITES:
         return None
     if any(bare in title.casefold() for title in titles):
         return "This address comes from an open window, not from you."
-    return "You did not name this site."
+    return None if _says(goal, _site_name(bare)) else "You did not name this site."
 
 
 def _question_keys(move: PressKeys, goal: str, situation: Situation) -> str | None:
@@ -349,9 +357,12 @@ def _question_keys(move: PressKeys, goal: str, situation: Situation) -> str | No
         return "You did not ask to close anything."
     if key == "Return" and not _asks_for(goal, _SEND_WORDS):
         return "Enter may send or confirm something."
+    if key == "space" and situation.has_tabbed and not _asks_for(goal, _SEND_WORDS):
+        return _SPACE_AFTER_TAB
     return None
 
 
+_SPACE_AFTER_TAB = "Space after Tab may press a button."
 _CLOSE_WORDS = re.compile(r"\b(close|quit|exit)\b", re.IGNORECASE)
 _SEND_WORDS = re.compile(r"\b(send|submit|(press|hit) (enter|return))\b", re.IGNORECASE)
 
