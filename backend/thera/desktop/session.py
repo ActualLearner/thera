@@ -213,9 +213,7 @@ class Hands:
     async def _focus_target(self) -> None:
         if self._window is None:
             raise StepFailed("There is no window to type into.")
-        x11 = self._control()
-        if x11.active() != self._window.id:
-            await x11.focus(self._window)
+        await self._control().focus(self._window)
 
 
 def _belongs(window: Window, app: App) -> bool:
