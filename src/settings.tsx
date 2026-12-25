@@ -46,6 +46,8 @@ export function SettingsPage({ bridge, status, shell }: SettingsProps) {
   const change = <Name extends keyof Settings>(name: Name, value: Settings[Name]) =>
     bridge.send({ type: "change_setting", name, value });
   const groq = isGroq(settings.planner_url);
+  const hasDeepgram = providers.speech.source !== "none";
+  const speechModel = hasDeepgram ? "deepgram_model" : "whisper_model";
 
   // Opening this page is the moment to find out whether the keys work and which models there
   // are. Both questions are free.
@@ -108,6 +110,15 @@ export function SettingsPage({ bridge, status, shell }: SettingsProps) {
         >
           Optional. Without it, Groq writes down what you say.
         </KeyRow>
+        <Row label="Speech model" hint={`The one ${hasDeepgram ? "Deepgram" : "Groq"} uses.`}>
+          {(labelled) => (
+            <TextField
+              value={settings[speechModel]}
+              onSave={(model) => change(speechModel, model)}
+              {...labelled}
+            />
+          )}
+        </Row>
         <Row
           label="Listen when the shortcut is pressed"
           hint={status.no_voice || "The microphone is open only while Thera says it is listening."}

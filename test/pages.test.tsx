@@ -105,6 +105,22 @@ test("a key can be saved and removed, and its state is spelled out", async () =>
   expect(screen.queryByLabelText("Deepgram key")).toBeNull();
 });
 
+test("the speech model belongs to whoever writes down the speech", async () => {
+  await open("settings", status());
+  const field = () => screen.getByLabelText("Speech model");
+  await user.clear(field());
+  await user.type(field(), "whisper-next{Enter}");
+  const change = { type: "change_setting", name: "whisper_model", value: "whisper-next" };
+  expect(backend.last("change_setting")).toEqual(change);
+
+  const speech = { source: "file", hint: "abcd", state: "working", detail: "" } as const;
+  await backend.says(status({ providers: { planner: speech, speech } }));
+  await user.clear(field());
+  await user.type(field(), "nova-9{Enter}");
+  const other = { type: "change_setting", name: "deepgram_model", value: "nova-9" };
+  expect(backend.last("change_setting")).toEqual(other);
+});
+
 test("without a key nothing is tried", async () => {
   await open("settings", noKey);
   expect(backend.sent).toEqual([]);
