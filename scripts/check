@@ -5,6 +5,7 @@
 #   scripts/check lint                  ruff, shellcheck, the hook tests, cargo fmt
 #   scripts/check types                 mypy, then vulture (unused code)
 #   scripts/check backend [args...]     pytest; args go to pytest, e.g. -k planner
+#   scripts/check desktop [args...]     pytest with real windows and keys, on a virtual desktop
 #   scripts/check frontend [files...]   node --test
 #   scripts/check shell                 clippy and the Rust tests (slow the first time)
 #
@@ -36,7 +37,12 @@ types() (
 
 backend() (
   cd backend || exit 1
-  uv run --no-sync pytest -q "$@"
+  uv run --no-sync pytest -q -m "not desktop" "$@"
+)
+
+desktop() (
+  cd backend || exit 1
+  ../scripts/virtual-desktop uv run --no-sync pytest -q -m desktop "$@"
 )
 
 frontend() {
@@ -68,12 +74,12 @@ trap 'rm -rf "$logs"' EXIT
 
 case "${1:-all}" in
   all)
-    run lint & run types & run backend & run frontend & wait
+    run lint & run types & run backend & run frontend & run desktop & wait
     run shell
     ;;
-  lint | types | backend | frontend | shell) run "$@" ;;
+  lint | types | backend | desktop | frontend | shell) run "$@" ;;
   *)
-    sed -n '2,10s/^# \{0,1\}//p' "$0"
+    sed -n '2,11s/^# \{0,1\}//p' "$0"
     echo "RESULT: FAIL (unknown check: $1)"
     exit 2
     ;;
