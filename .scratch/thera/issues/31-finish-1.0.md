@@ -59,5 +59,5 @@ speak the same protocol; `main` keeps working until 36 brings them over together
 
 The shell moved from 34 to 33, because the new window could not start without it.
 
-Real calls made along the way, all with made-up desktops: Groq 9 plans, 3 transcripts, 1 list of
+Real calls made along the way, all with made-up desktops: Groq 10 plans, 3 transcripts, 1 list of
 models; Deepgram 4 transcripts, 1 list of projects.
