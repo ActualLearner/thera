@@ -67,7 +67,9 @@ def test_commands_outside_the_list_are_refused(command: str) -> None:
 
 def test_shell_syntax_reaches_a_program_as_plain_text(home: Path) -> None:
     move = admit(Step("run_command", "ls ~/Documents '; reboot' $(reboot)"), snapshot(home=home))
-    assert move == RunCommand(("ls", f"{home}/Documents", f"{home}/; reboot", f"{home}/$(reboot)"))
+    assert isinstance(move, RunCommand)
+    assert move.argv == ("ls", f"{home}/Documents", f"{home}/; reboot", f"{home}/$(reboot)")
+    assert move.label == "Run ls ~/Documents ; reboot $(reboot)"
 
 
 @pytest.mark.parametrize("command", ["df -h", "date", "free -hm", "ip -brief addr", "cal -3"])
@@ -213,7 +215,7 @@ def test_enter_needs_a_yes_unless_the_goal_says_to_send() -> None:
 
 def test_control_characters_are_dropped_from_typed_text() -> None:
     move = admit(Step("type_text", "a\x1b[31m\x03b\u202ec\n"), snapshot(NOTES_WINDOW))
-    assert move.label == "Type “a[31mbc ⏎”"
+    assert move.label == "Type “a[31mbc”, then press Enter"
 
 
 def test_a_question_shows_typed_text_in_full() -> None:

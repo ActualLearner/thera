@@ -82,7 +82,7 @@ class Service:
             self._emit(p.Notice("Something went wrong inside Thera. The log has the details."))
 
     async def close(self) -> None:
-        self._voice.cancel()
+        await self._voice.close()
         for test in self._tests.values():
             test.cancel()
         await self._engine.close()
@@ -215,7 +215,7 @@ class Service:
 
     def _status(self) -> p.Status:
         return p.Status(
-            settings=msgspec.structs.asdict(self._settings.current),
+            settings=self._settings.current,
             providers=self._providers,
             models=self._models,
             starts_on_login=self._login.is_on,

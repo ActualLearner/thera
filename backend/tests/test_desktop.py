@@ -4,14 +4,14 @@ Run with `scripts/check desktop`. Without the virtual desktop these tests refuse
 they would type into whatever window you are using.
 """
 
-import asyncio
 import os
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
 from Xlib.display import Display
 
+from tests.pretend import until
 from tests.world import FakePlanner, plan
 from thera.desktop.keyboard import parse_chord
 from thera.desktop.model import App, Snapshot, Window
@@ -24,48 +24,6 @@ from thera.moves import ChangeWindow, OpenApp, OpenPath, OpenUrl, PressKeys, Typ
 from thera.protocol import Notice, Queue, Turn
 
 pytestmark = pytest.mark.desktop
-
-#: Name, categories, and a script that gets the opened address as "$1".
-APPS = [
-    (
-        "Notebook",
-        "Utility",
-        "exec xterm -name notebook -class Notebook -T Notebook -e sh -c 'cat > ~/notebook'",
-    ),
-    ("Shell", "TerminalEmulator", "exec xterm -class Shell -T Shell"),
-    ("Browser", "Network", 'echo "$1" >> ~/visited; exec xterm -class Browser -T "Page $1"'),
-]
-
-
-@pytest.fixture
-def home() -> Path:
-    if not os.environ.get("THERA_VIRTUAL_DESKTOP"):
-        pytest.fail("these tests press keys; run them with scripts/check desktop")
-    home = Path(os.environ["HOME"])
-    entries = home / ".local/share/applications"
-    entries.mkdir(parents=True, exist_ok=True)
-    for name, categories, command in APPS:
-        script = home / f"{name.lower()}.sh"
-        script.write_text(f"#!/bin/sh\n{command}\n")
-        script.chmod(0o755)
-        (entries / f"{name.lower()}.desktop").write_text(
-            f"[Desktop Entry]\nType=Application\nName={name}\nExec={script} %u\n"
-            f"Categories={categories};\nMimeType=x-scheme-handler/https;inode/directory;\n"
-        )
-    (home / ".config").mkdir(exist_ok=True)
-    (home / ".config/mimeapps.list").write_text(
-        "[Default Applications]\n"
-        "x-scheme-handler/https=browser.desktop\ninode/directory=browser.desktop\n"
-    )
-    for leftover in ("notebook", "visited"):
-        (home / leftover).unlink(missing_ok=True)
-    return home
-
-
-async def until(condition: Callable[[], bool]) -> None:
-    async with asyncio.timeout(5):
-        while not condition():  # noqa: ASYNC110 - another process has to act
-            await asyncio.sleep(0.03)
 
 
 class Bench:

@@ -240,7 +240,7 @@ def _admit_command(target: str, home: Path) -> RunCommand:
             checked.append(str(_expand(argument, home)))
         else:
             raise StepRefused(f"Thera does not run {argv[0]} with “{argument}”.")
-    return RunCommand(tuple(checked))
+    return RunCommand(tuple(checked), " ".join(argv))
 
 
 # -- asking first ---------------------------------------------------------------------------

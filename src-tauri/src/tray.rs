@@ -1,73 +1,31 @@
-//! System tray icon and context menu.
-//!
-//! The tray is the only entry point to Thera: the HUD window starts hidden and
-//! closing it hides rather than quits. Left-clicking the tray toggles the HUD;
-//! the menu offers the same plus Quit.
+//! The tray icon. A click opens the window where the desktop supports clicks on it; the menu
+//! works everywhere.
 
 use tauri::menu::{Menu, MenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager};
+use tauri::tray::TrayIconBuilder;
+use tauri::AppHandle;
 
-use crate::{hud, sidecar};
+use crate::windows;
 
-pub const TRAY_ID: &str = "main";
-const MENU_OPEN_HUD: &str = "open-hud";
-const MENU_RESTART_BACKEND: &str = "restart-backend";
-const MENU_QUIT: &str = "quit";
-
-/// Install the tray icon. Called once from `Builder::setup`.
-pub fn install(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, MENU_OPEN_HUD, "Open HUD", true, None::<&str>)?;
-    let restart = MenuItem::with_id(
+pub fn create(app: &AppHandle) -> tauri::Result<()> {
+    let item = |id, label| MenuItem::with_id(app, id, label, true, None::<&str>);
+    let menu = Menu::with_items(
         app,
-        MENU_RESTART_BACKEND,
-        "Restart backend",
-        true,
-        None::<&str>,
+        &[
+            &item("open", "Open Thera")?,
+            &item("summon", "New goal")?,
+            &item("quit", "Quit")?,
+        ],
     )?;
-    let quit = MenuItem::with_id(app, MENU_QUIT, "Quit Thera", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &restart, &quit])?;
-
-    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+    TrayIconBuilder::with_id("thera")
+        .icon(tauri::include_image!("icons/tray.png"))
+        .tooltip("Thera")
         .menu(&menu)
-        .tooltip("Thera — ambient voice companion")
-        // Left click is ours (toggle HUD); the menu is on right click only.
-        .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            MENU_OPEN_HUD => hud::show(app),
-            MENU_RESTART_BACKEND => {
-                if let Some(sup) = app.try_state::<sidecar::Supervisor>() {
-                    sup.restart(app);
-                }
-                hud::show(app);
-            }
-            MENU_QUIT => {
-                // The Supervisor's Drop stops the child on the way out; this is
-                // the explicit, orderly path.
-                if let Some(sup) = app.try_state::<sidecar::Supervisor>() {
-                    sup.stop();
-                }
-                app.exit(0);
-            }
-            _ => {}
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => windows::open_main(app),
+            "summon" => windows::summon(app),
+            _ => app.exit(0),
         })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                hud::toggle(tray.app_handle());
-            }
-        });
-
-    // Use the bundled app icon; fall back silently if none is embedded so a
-    // missing icon does not break startup.
-    if let Some(icon) = app.default_window_icon().cloned() {
-        builder = builder.icon(icon);
-    }
-
-    builder.build(app)?;
+        .build(app)?;
     Ok(())
 }

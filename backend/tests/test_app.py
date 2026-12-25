@@ -1,0 +1,141 @@
+"""The built app from end to end: window, shell, backend and a real desktop.
+
+Run with `scripts/check app`, which says which build THERA_APP points to.
+"""
+
+import asyncio
+import json
+import os
+import signal
+import sqlite3
+from collections.abc import AsyncIterator
+from contextlib import closing, suppress
+from pathlib import Path
+
+import pytest
+from Xlib import X, error
+from Xlib.display import Display
+
+from tests.pretend import PretendServer, until
+from thera.desktop.keyboard import Chord
+from thera.desktop.x11 import X11
+
+pytestmark = pytest.mark.app
+
+SUMMON = Chord("space", frozenset({"Control_L"}))
+
+
+class RunningApp:
+    def __init__(self, home: Path, folder: Path) -> None:
+        self._folder = folder
+        self._program = os.environ["THERA_APP"]
+        self._environment = {
+            **os.environ,
+            "THERA_HOME": str(folder),
+            "THERA_AUDIO_COMMAND": str(home / "microphone.sh"),
+        }
+        self.screen = X11(os.environ["DISPLAY"])
+        self._display = Display()
+
+    async def start(self, *arguments: str) -> asyncio.subprocess.Process:
+        return await asyncio.create_subprocess_exec(
+            self._program, *arguments, env=self._environment
+        )
+
+    def is_shown(self, title: str) -> bool:
+        """Whether one of Thera's own windows is on the screen."""
+        return title in self._titles("_NET_CLIENT_LIST")
+
+    def has_focus(self, title: str) -> bool:
+        return title in self._titles("_NET_ACTIVE_WINDOW")
+
+    def _titles(self, windows: str) -> list[str]:
+        """The titles of the visible windows that a property of the root window lists."""
+        root = self._display.screen().root
+        found = root.get_full_property(self._display.intern_atom(windows), X.AnyPropertyType)
+        titles = []
+        for identifier in found.value if found else []:
+            window = self._display.create_resource_object("window", identifier)
+            with suppress(error.XError):  # it has just closed
+                if window.get_attributes().map_state == X.IsViewable:
+                    titles.append(str(window.get_wm_name()))
+        return titles
+
+    def outcomes(self) -> list[tuple[str, str]]:
+        with closing(sqlite3.connect(self._folder / "history.db")) as database:
+            return database.execute("SELECT goal, state FROM turns").fetchall()
+
+    def close(self) -> None:
+        self.screen.close()
+        self._display.close()
+
+
+@pytest.fixture
+async def app(home: Path, tmp_path: Path, server: PretendServer) -> AsyncIterator[RunningApp]:
+    if "THERA_APP" not in os.environ:
+        pytest.fail("run this with scripts/check app")
+    settings = {"planner_url": await server.start()}
+    (tmp_path / "settings.json").write_text(json.dumps(settings))
+    (tmp_path / "keys.json").write_text(json.dumps({"speech": "made-up"}))
+    microphone = home / "microphone.sh"
+    microphone.write_text("#!/bin/sh\necho $$ > ~/microphone\nexec cat /dev/zero\n")
+    microphone.chmod(0o755)
+    app = RunningApp(home, tmp_path)
+    yield app
+    app.close()
+
+
+async def test_from_a_typed_goal_to_the_tray(
+    app: RunningApp, home: Path, server: PretendServer
+) -> None:
+    server.plans = [
+        {
+            "reply": "Writing it down.",
+            "steps": [
+                {"action": "open_app", "target": "Notebook"},
+                {"action": "type_text", "target": "hello\n"},
+            ],
+        }
+    ]
+    process = await app.start()
+    await until(lambda: app.has_focus("Thera"), 30)
+    await asyncio.sleep(2)  # the page has to load before it takes keys
+    assert app.screen.windows() == []  # its own window is not one to act on
+
+    goal = "write hello in my notebook and press enter"
+    await app.screen.type(f"{goal}\n")
+    notebook = home / "notebook"
+    await until(lambda: notebook.exists() and notebook.read_text() == "hello\n", 20)
+    await until(lambda: app.outcomes() == [(goal, "done")])
+
+    # From another window, the shortcut brings up the chip and opens the microphone.
+    assert not app.is_shown("Thera chip")
+    await app.screen.press(SUMMON)
+    await until(lambda: app.has_focus("Thera chip") and (home / "microphone").exists())
+    listener = int((home / "microphone").read_text())
+    await app.screen.press(Chord("Escape"))
+    await until(lambda: not app.is_shown("Thera chip") and not is_alive(listener))
+    await until(lambda: app.has_focus("Notebook"))
+
+    # A second start only calls the first one.
+    second = await app.start("--listen")
+    assert await asyncio.wait_for(second.wait(), 10) == 0
+    await until(lambda: app.is_shown("Thera chip"))
+
+    children = [int(pid) for pid in children_of(process.pid)]
+    assert children
+    process.send_signal(signal.SIGKILL)
+    await process.wait()
+    await until(lambda: not any(is_alive(pid) for pid in children))
+
+
+def children_of(pid: int) -> list[str]:
+    tasks = Path(f"/proc/{pid}/task")
+    return [child for task in tasks.iterdir() for child in (task / "children").read_text().split()]
+
+
+def is_alive(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] != "Z"
+    except FileNotFoundError:
+        return False

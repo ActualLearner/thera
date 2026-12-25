@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Write src/protocol.ts from backend/thera/protocol.py. --check only compares.
+cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+exec uv run --no-sync --project backend python scripts/protocol.py "$@"

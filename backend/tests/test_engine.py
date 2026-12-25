@@ -92,11 +92,11 @@ async def test_nothing_happens_before_a_yes(bench: Bench) -> None:
     bench.planner.plans = [plan(("open_app", "Konsole"), ("type_text", "ls\n"))]
     bench.engine.submit("list my files in the terminal")
     turn = await bench.until_state("asking")
-    assert [question.label for question in turn.questions] == ["Type “ls ⏎”"]
+    assert [question.label for question in turn.questions] == ["Type “ls”, then press Enter"]
     assert bench.done == []
     bench.engine.answer(turn.id, True)
     await bench.ended()
-    assert bench.done == ["Open Konsole", "Type “ls ⏎”"]
+    assert bench.done == ["Open Konsole", "Type “ls”, then press Enter"]
     assert bench.states == ["planning", "asking", "running", "done"]
 
 

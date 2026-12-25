@@ -12,9 +12,9 @@ case "$file" in
     "$ruff" format --quiet --force-exclude "$file" >/dev/null 2>&1
     ;;
   *.rs) rustfmt --edition 2021 "$file" >/dev/null 2>&1 ;;
-  *.js | *.mjs | *.css | *.html | *.json)
-    prettier="$root/node_modules/.bin/prettier"
-    [ -x "$prettier" ] && (cd "$root" && "$prettier" --log-level silent --write "$file") >/dev/null 2>&1
+  *.ts | *.tsx | *.css | *.html | *.json)
+    biome="$root/node_modules/.bin/biome"
+    [ -x "$biome" ] && (cd "$root" && "$biome" format --write "$file") >/dev/null 2>&1
     ;;
 esac
 exit 0

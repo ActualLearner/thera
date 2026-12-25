@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 import msgspec
 
-from thera.settings import KeySource, Provider
+from thera.settings import KeySource, Provider, Settings
 
 TurnState = Literal["planning", "asking", "running", "retrying", "done", "failed", "stopped"]
 StepState = Literal["pending", "running", "done", "failed", "skipped"]
@@ -179,7 +179,7 @@ class ProviderStatus(msgspec.Struct, frozen=True):
 class Status(msgspec.Struct, tag="status"):
     """Settings, keys and what this machine allows."""
 
-    settings: dict[str, Any]
+    settings: Settings
     providers: dict[Provider, ProviderStatus]
     models: list[str]
     starts_on_login: bool

@@ -1,0 +1,8 @@
+{
+  "$schema": "./node_modules/knip/schema.json",
+  "entry": ["src/chip.html", "src/main.tsx", "src/chip.tsx", "test/**/*.test.{ts,tsx}"],
+  "project": ["src/**/*.{ts,tsx}", "test/**/*.{ts,tsx}"],
+  "ignore": ["src/protocol.ts"],
+  "ignoreDependencies": ["@fontsource/.*"],
+  "ignoreBinaries": []
+}

@@ -1,6 +1,8 @@
 node_modules/
 target/
+src-tauri/gen/
 dist/
+release/
 build/
 .venv/
 __pycache__/
