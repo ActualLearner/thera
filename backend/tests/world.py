@@ -1,5 +1,6 @@
 """A made-up desktop for tests, and stand-ins for the parts that leave the process."""
 
+import asyncio
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -93,4 +94,5 @@ class FakeHands:
 
 async def sound(*parts: bytes) -> AsyncIterator[bytes]:
     for part in parts:
+        await asyncio.sleep(0)  # a recorder makes us wait for every frame
         yield part

@@ -4,6 +4,7 @@ If Deepgram fails and a Groq key is there, Whisper takes over, so a used-up cred
 end voice control.
 """
 
+import contextlib
 import io
 import wave
 from collections.abc import Callable
@@ -42,6 +43,16 @@ class Transcriber:
     def is_ready(self) -> bool:
         setup = self._setup()
         return bool(setup.deepgram_key) or setup.can_use_whisper
+
+    async def warm_up(self) -> None:
+        """Open a connection while the user is still speaking, for the recording to use.
+
+        The handshakes take half a second or more on a distant server.
+        """
+        setup = self._setup()
+        url = DEEPGRAM_URL if setup.deepgram_key else setup.planner_url
+        with contextlib.suppress(httpx.HTTPError, httpx.InvalidURL):
+            await self._client.get(url, timeout=TIMEOUT_S)
 
     async def transcribe(self, sound: bytes) -> str:
         """Turn 16 kHz mono 16-bit sound into text. Raises ProviderError."""

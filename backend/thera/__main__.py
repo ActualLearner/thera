@@ -47,7 +47,9 @@ async def serve(folder: Path) -> None:
 
     reader = asyncio.StreamReader(limit=_MAX_LINE)
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
-    async with httpx.AsyncClient(follow_redirects=False) as client:
+    # Connections outlast a spoken sentence, so that goals in a row need no new handshakes.
+    limits = httpx.Limits(keepalive_expiry=60)
+    async with httpx.AsyncClient(follow_redirects=False, limits=limits) as client:
         service = Service(folder, emit, os.environ, client)
         commands = asyncio.create_task(_read_commands(reader, service))
         commands.add_done_callback(lambda _: done.set())

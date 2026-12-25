@@ -129,6 +129,24 @@ async def transcribe(answers: dict[str, httpx.Response], deepgram: str = "", gro
         return await transcriber.transcribe(QUIET * 5)
 
 
+async def test_the_connection_is_opened_ahead_without_the_key() -> None:
+    seen: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if len(seen) > 1:
+            raise httpx.ConnectError("offline")
+        return httpx.Response(404)
+
+    setup = SpeechSetup("secret", "nova-3", "https://api.groq.com/openai/v1", "also", "whisper")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+        transcriber = Transcriber(lambda: setup, client)
+        await transcriber.warm_up()
+        await transcriber.warm_up()  # being offline is for the real request to report
+    assert [request.url.host for request in seen] == ["api.deepgram.com"] * 2
+    assert "authorization" not in seen[0].headers
+
+
 async def test_deepgram_goes_first() -> None:
     answers = {"api.deepgram.com": httpx.Response(200, json=DEEPGRAM_ANSWER)}
     assert await transcribe(answers, deepgram="d", groq="g") == "Open Firefox."
@@ -160,14 +178,20 @@ class Session:
         self.events: list[Microphone] = []
         self.heard: list[str] = []
         self._text = text
+        self.prepared = False
         self.voice = Voice(
             record=source,
+            prepare=self._prepare,
             transcribe=self._transcribe,
             emit=self.events.append,
             heard=lambda text, _stopped: self.heard.append(text),
         )
 
+    async def _prepare(self) -> None:
+        self.prepared = True
+
     async def _transcribe(self, sound: bytes) -> str:
+        assert self.prepared
         assert sound
         if isinstance(self._text, Exception):
             raise self._text

@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 
 from thera.errors import TheraError
 from thera.microphone import record_sentence
@@ -17,12 +17,15 @@ class Voice:
         self,
         *,
         record: Callable[[], AsyncIterator[bytes]],
+        #: Runs while the user speaks, for whatever makes `transcribe` quicker.
+        prepare: Callable[[], Coroutine[None, None, None]],
         transcribe: Callable[[bytes], Awaitable[str]],
         emit: Callable[[Microphone], None],
         #: Gets the text and the moment the speaker stopped (time.monotonic).
         heard: Callable[[str, float], None],
     ) -> None:
         self._record = record
+        self._prepare = prepare
         self._transcribe = transcribe
         self._emit = emit
         self._heard = heard
@@ -54,6 +57,7 @@ class Voice:
 
     async def _listen(self) -> None:
         problem = ""
+        preparing = asyncio.create_task(self._prepare())
         try:
             self._emit(Microphone("listening"))
             source = self._record()
@@ -80,4 +84,5 @@ class Voice:
             log.exception("listening failed")
             problem = "Something went wrong while listening. The log has the details."
         finally:
+            preparing.cancel()
             self._emit(Microphone("off", problem=problem))
