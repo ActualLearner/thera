@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Thera — Memory</title>
+<script>try{var q=new URLSearchParams(location.search).get("theme");var t=(q==="light"||q==="dark")?q:localStorage.getItem("thera-mock-theme");if(t)document.documentElement.dataset.theme=t;}catch(e){}</script>
+<link rel="stylesheet" href="tokens.css" />
+<style>
+  .memory-grid {
+    display: grid; grid-template-columns: minmax(0, 1fr) 292px;
+    min-height: 100%;
+  }
+  .mem-main { min-width: 0; padding: 22px 28px 30px; }
+  .mem-side {
+    border-left: 1px solid var(--line);
+    padding: 22px 20px;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+
+  /* ---------- search ---------- */
+  .search-row { display: flex; align-items: center; gap: 14px; }
+  .search-row .input-wrap { flex: 1; max-width: 520px; }
+  .search-count {
+    font-size: 11.5px; color: var(--faint);
+    white-space: nowrap;
+  }
+
+  /* ---------- day groups ---------- */
+  .day { margin-top: 26px; }
+  .day h2 {
+    display: flex; align-items: center; gap: 12px;
+    margin-bottom: 6px;
+    font-size: 11.5px; font-weight: 500; color: var(--faint);
+  }
+  .day h2::after {
+    content: ""; flex: 1; height: 1px; background: var(--line);
+  }
+
+  .episode {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) auto 14px;
+    gap: 12px; align-items: center;
+    width: calc(100% + 20px); padding: 10px 10px;
+    margin: 0 -10px;
+    border: 1px solid transparent; border-radius: var(--r-sm);
+    background: transparent; color: inherit;
+    font: inherit; text-align: left;
+    transition: background 0.13s var(--ease), border-color 0.13s var(--ease);
+  }
+  .episode:hover { background: var(--surface); border-color: var(--line); }
+  .episode .time {
+    font: 400 10.5px var(--mono); color: var(--faint);
+    font-feature-settings: "tnum";
+  }
+  .episode .q {
+    font-size: 13px; color: var(--ink);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .episode .q mark {
+    background: var(--primary-dim); color: var(--primary);
+    border-radius: 3px; padding: 0 2px;
+  }
+  .episode .meta {
+    font-size: 11px; color: var(--faint);
+    white-space: nowrap;
+  }
+  .episode .go { color: var(--faint); opacity: 0; transition: opacity 0.13s var(--ease); }
+  .episode:hover .go, .episode:focus-visible .go { opacity: 1; }
+  .episode.is-stopped .q { color: var(--muted); }
+
+  /* ---------- empty search ---------- */
+  .no-results {
+    margin-top: 26px;
+    padding: 30px 24px;
+    border: 1px dashed var(--line-2); border-radius: var(--r);
+    text-align: center;
+  }
+  .no-results .t { font-size: 13.5px; font-weight: 600; }
+  .no-results p { margin: 4px auto 14px; max-width: 42ch; font-size: 11.5px; color: var(--faint); line-height: 1.55; }
+
+  /* ---------- side cards ---------- */
+  .side-card { padding: 14px; }
+  .side-card .card-title {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-bottom: 9px;
+  }
+  .side-card h3 { font-size: 12.5px; font-weight: 600; }
+
+  .fact {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+    padding: 6px 0; border-top: 1px solid var(--line);
+    font-size: 11.5px;
+  }
+  .fact:first-of-type { border-top: none; }
+  .fact .k { color: var(--muted); }
+  .fact .v { font: 400 10.5px var(--mono); color: var(--faint); text-align: right; }
+  .side-note {
+    margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--line);
+    font-size: 10.5px; line-height: 1.5; color: var(--faint);
+  }
+  .side-card .btn { margin-top: 10px; width: 100%; }
+
+  .store-num { display: flex; align-items: baseline; gap: 6px; }
+  .store-num b { font-size: 24px; font-weight: 600; letter-spacing: -0.03em; }
+  .store-num span { font: 400 10.5px var(--mono); color: var(--faint); }
+  .path {
+    margin-top: 4px;
+    font: 400 10px var(--mono); color: var(--faint);
+    overflow-wrap: anywhere;
+  }
+
+  .privacy {
+    padding: 14px; border-radius: var(--r);
+    border: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .privacy h3 { font-size: 12.5px; font-weight: 600; }
+  .privacy p { margin-top: 5px; font-size: 11.5px; line-height: 1.55; color: var(--muted); }
+
+  /* ---------- episode dialog ---------- */
+  .dialog-head .ep-result { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+  .ep-steps { margin-top: 16px; }
+  .ep-steps .label { font-size: 11.5px; color: var(--faint); }
+  .ep-steps ol {
+    margin: 7px 0 0; padding: 0; list-style: none;
+    border: 1px solid var(--line); border-radius: var(--r-sm);
+    overflow: hidden;
+  }
+  .ep-steps li {
+    padding: 7px 11px; border-top: 1px solid var(--line);
+    font: 400 11px var(--mono); color: var(--muted);
+  }
+  .ep-steps li:first-child { border-top: none; }
+  .dialog-body .privacy-line {
+    margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line);
+    font-size: 10.5px; color: var(--faint);
+  }
+
+  @media (max-width: 1180px) {
+    .memory-grid { grid-template-columns: minmax(0, 1fr) 262px; }
+    .mem-main { padding-right: 22px; }
+  }
+  @media (max-width: 1000px) {
+    .memory-grid { grid-template-columns: 1fr; }
+    .mem-side {
+      border-left: none; border-top: 1px solid var(--line);
+      padding: 20px 24px 28px;
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+      align-items: start;
+    }
+    .privacy { grid-column: 1 / -1; }
+  }
+  @media (max-width: 760px) {
+    .mem-main { padding: 16px 16px 24px; }
+    .mem-side { padding: 18px 16px 24px; grid-template-columns: 1fr; }
+    .search-row { flex-wrap: wrap; }
+    .search-row .input-wrap { max-width: none; }
+    .episode { grid-template-columns: 38px minmax(0, 1fr) 12px; }
+    .episode .meta { display: none; }
+    .episode .q { white-space: normal; }
+  }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<div class="desk" aria-hidden="true"></div>
+
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span class="brand-name">Thera</span>
+      <span class="brand-ver">0.4</span>
+    </div>
+
+    <nav class="nav" aria-label="Workspace">
+      <a class="nav-item" href="console.html">
+        <svg class="ico" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8h2.2l1.8-4.6L7.9 12l1.7-4H14.5"/></svg>
+        <span>Console</span>
+      </a>
+      <a class="nav-item" href="memory.html">
+        <svg class="ico" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="2.6" rx=".7"/><path d="M2.8 5.6v6.6a.8.8 0 0 0 .8.8h8.8a.8.8 0 0 0 .8-.8V5.6"/><path d="M6.4 8.4h3.2"/></svg>
+        <span>Memory</span>
+      </a>
+      <a class="nav-item" href="settings.html">
+        <svg class="ico" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5h12M2 11h12"/><circle cx="6.2" cy="5" r="1.9" fill="var(--surface)"/><circle cx="10" cy="11" r="1.9" fill="var(--surface)"/></svg>
+        <span>Settings</span>
+      </a>
+    </nav>
+
+    <div class="side-block">
+      <div class="side-label">Providers</div>
+      <a class="leg-link" href="settings.html">
+        <span class="dot live"></span><span>Deepgram</span><span class="leg-state">live</span>
+      </a>
+      <a class="leg-link" href="settings.html">
+        <span class="dot warn"></span><span>Groq</span><span class="leg-state">fallback</span>
+      </a>
+      <a class="leg-link" href="settings.html">
+        <span class="dot live"></span><span>Nebius</span><span class="leg-state">live</span>
+      </a>
+    </div>
+
+    <div class="side-foot">
+      <button class="theme-btn" type="button" data-theme-toggle>
+        <svg class="ico ico-sun" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1v1.6M8 13.4V15M1 8h1.6M13.4 8H15M3.05 3.05l1.13 1.13M11.82 11.82l1.13 1.13M12.95 3.05l-1.13 1.13M4.18 11.82l-1.13 1.13"/></svg>
+        <svg class="ico ico-moon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 9.7A5.6 5.6 0 0 1 6.3 2.8a5.7 5.7 0 1 0 6.9 6.9Z"/></svg>
+        <span data-theme-label>Light</span>
+      </button>
+      <span class="foot-note">local only</span>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="page-head">
+      <div class="page-title">
+        <h1>Memory</h1>
+      </div>
+      <div class="head-meta">
+        <span class="status">6 episodes</span>
+      </div>
+    </header>
+
+    <div class="main-scroll" id="main" tabindex="-1">
+      <div class="memory-grid">
+        <div class="mem-main">
+          <div class="search-row">
+            <div class="input-wrap">
+              <svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="7.2" cy="7.2" r="4.4"/><path d="m10.6 10.6 3 3"/></svg>
+              <label class="sr-only" for="ep-search">Search episodes</label>
+              <input class="input" id="ep-search" type="search" data-filter
+                     placeholder="Search episodes" autocomplete="off" />
+            </div>
+            <span class="search-count" data-filter-count>6 episodes</span>
+          </div>
+
+          <section class="day">
+            <h2>Today</h2>
+
+            <button class="episode" type="button" data-episode data-filter-item
+              data-text="summarise the article open in chrome"
+              data-time="09:47"
+              data-quote="“Summarise the article open in Chrome.”"
+              data-result="executing · 3 steps · running since 09:51:58"
+              data-tag="executing" data-tone="ok"
+              data-detail="Still running. No elapsed time is claimed until the turn settles."
+              data-steps="memory_search “article open in chrome”|wmctrl -a “Chrome”|screenshot active window">
+              <span class="time">09:47</span>
+              <span class="q">“summarise the article open in Chrome”</span>
+              <span class="meta">executing · 3 steps</span>
+              <span class="go" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+              </span>
+            </button>
+
+            <button class="episode" type="button" data-episode data-filter-item
+              data-text="open firefox and search for flights from addis to nairobi"
+              data-time="09:41"
+              data-quote="“Open Firefox and search for flights from Addis to Nairobi.”"
+              data-result="succeeded · 3 steps · 1.4s"
+              data-tag="succeeded" data-tone="ok"
+              data-detail="Firefox opened on the search results page. Every step exited zero."
+              data-steps="xdg-open firefox|xdotool type “flights Addis to Nairobi”|xdotool key Return">
+              <span class="time">09:41</span>
+              <span class="q">“Open Firefox and search for <mark>flights</mark> from Addis to Nairobi”</span>
+              <span class="meta">succeeded · 3 steps</span>
+              <span class="go" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+              </span>
+            </button>
+
+            <button class="episode is-stopped" type="button" data-episode data-filter-item
+              data-text="turn on night light"
+              data-time="09:12"
+              data-quote="“Turn on night light.”"
+              data-result="aborted by you · 2 of 4 steps"
+              data-tag="aborted" data-tone="warn"
+              data-detail="Barge-in “stop” arrived during step 2. The kill was sent; the remaining two steps never ran."
+              data-steps="bash gsettings set org.gnome.settings-daemon.plugins.color night-light-enabled true|bash gsettings set … night-light-schedule-automatic false|aborted before step 3">
+              <span class="time">09:12</span>
+              <span class="q">“turn on <mark>night light</mark>”</span>
+              <span class="meta">aborted by you · 2 steps</span>
+              <span class="go" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+              </span>
+            </button>
+          </section>
+
+          <section class="day">
+            <h2>Yesterday</h2>
+
+            <button class="episode" type="button" data-episode data-filter-item
+              data-text="open my project in the browser and start the dev server"
+              data-time="18:03"
+              data-quote="“Open my project in the browser and start the dev server.”"
+              data-result="succeeded · 3 steps · 4.8s"
+              data-tag="succeeded" data-tone="ok"
+              data-detail="Dev server already listening on :5173; the browser was focused on the existing tab."
+              data-steps="bash pgrep -f “npm run serve”|xdg-open “http://127.0.0.1:5173”|wmctrl -a “Firefox”">
+              <span class="time">18:03</span>
+              <span class="q">“open my project and start the <mark>dev server</mark>”</span>
+              <span class="meta">succeeded · 3 steps</span>
+              <span class="go" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+              </span>
+            </button>
+
+            <button class="episode is-stopped" type="button" data-episode data-filter-item
+              data-text="email the tickets to sara"
+              data-time="17:58"
+              data-quote="“Email the tickets to Sara.”"
+              data-result="stopped · no mail tool"
+              data-tag="stopped" data-tone="stop"
+              data-detail="No installed app or binary can send mail. Nothing was executed; the transcript is kept."
+              data-steps="plan refused — no matching tool">
+              <span class="time">17:58</span>
+              <span class="q">“email the tickets to Sara”</span>
+              <span class="meta">stopped · no tool</span>
+              <span class="go" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+              </span>
+            </button>
+
+            <button class="episode" type="button" data-episode data-filter-item
+              data-text="what was that terminal command for compressing video"
+              data-time="16:21"
+              data-quote="“What was that terminal command for compressing video?”"
+              data-result="memory_search hit · 1 result"
+              data-tag="recall" data-tone="stop"
+              data-detail="Found one earlier turn containing the command. Only the matching episode was read, not the whole log."
+              data-steps="memory_search “compressing video”|1 episode returned|answer grounded in that turn">
+              <span class="time">16:21</span>
+              <span class="q">“what was that terminal command for compressing video?”</span>
+              <span class="meta">memory hit · 1 result</span>
+              <span class="go" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+              </span>
+            </button>
+          </section>
+
+          <div class="no-results" data-filter-empty hidden>
+            <div class="t">No episodes match that search</div>
+            <p>Only turns you actually took are searchable. Nothing here is inferred or filled in.</p>
+            <button class="btn btn-sm" type="button" data-filter-clear>Clear search</button>
+          </div>
+        </div>
+
+        <aside class="mem-side" aria-label="Store details">
+          <div class="card side-card">
+            <div class="card-title">
+              <h3>This machine</h3>
+            </div>
+            <div class="fact"><span class="k">Session</span><span class="v">x11 · GNOME</span></div>
+            <div class="fact"><span class="k">Apps</span><span class="v">214 .desktop</span></div>
+            <div class="fact"><span class="k">PATH binaries</span><span class="v">1,204</span></div>
+            <div class="fact"><span class="k">Projects</span><span class="v">~/projects</span></div>
+            <p class="side-note">Sent with every planning request, so Thera can name apps this machine actually has.</p>
+            <button class="btn btn-sm" type="button" data-rescan>
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2.5V5H11"/></svg>
+              Rescan
+            </button>
+          </div>
+
+          <div class="card side-card">
+            <div class="card-title">
+              <h3>Episode log</h3>
+              <span class="tag">append-only</span>
+            </div>
+            <div class="store-num"><b>6</b><span>episodes · 148 KB</span></div>
+            <p class="path">~/.thera/memory/episodes.db</p>
+            <p class="side-note">Written once, never rewritten. There is no delete action yet; the log is the audit trail.</p>
+          </div>
+
+          <div class="privacy">
+            <h3>Never sent raw</h3>
+            <p>Search returns only the episodes that match. The full log never enters a model prompt.</p>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </div>
+</div>
+
+<dialog id="episode-dialog" aria-labelledby="ep-title">
+  <div class="dialog-head">
+    <div class="mono faint" style="font-size:10.5px" data-ep-time></div>
+    <h3 id="ep-title" data-ep-quote style="margin-top:6px"></h3>
+    <div class="ep-result">
+      <span class="tag" data-ep-tag>result</span>
+      <span class="mono faint" style="font-size:10.5px" data-ep-result></span>
+    </div>
+  </div>
+  <div class="dialog-body">
+    <p data-ep-detail></p>
+    <div class="ep-steps">
+      <div class="label">Actions taken</div>
+      <ol data-ep-steps></ol>
+    </div>
+    <p class="privacy-line">Stored at <code>~/.thera/memory/episodes.db</code>. Never sent raw to a model.</p>
+  </div>
+  <div class="dialog-foot">
+    <button class="btn" type="button" data-close-dialog>Close</button>
+  </div>
+</dialog>
+
+<script src="switcher.js"></script>
+</body>
+</html>

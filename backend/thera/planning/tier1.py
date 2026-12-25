@@ -1,15 +1,14 @@
 """Tier 1 — Fast Intent Path: transcript (+ PC profile) -> ActionSequence.
 
-Nemotron-Nano via Nebius Token Factory, reached over httpx at the OpenAI-shaped
-chat-completions route implied by `.env.example`. The model returns JSON, which
+Groq's fast planning model, reached over httpx at its OpenAI-compatible
+chat-completions route. The model returns JSON, which
 we parse and then validate against the frozen Tier-1 tool allowlist.
 
 Design notes:
   * The HTTP client is injectable so tests never touch the network.
   * `validate_sequence` is the single schema gate; it rejects anything outside
     `TIER1_TOOLS` — notably `screenshot`, which is Tier-2-only (ADR-0006).
-  * The model id is read from NEBIUS_TIER1_MODEL with a default, never a
-    hardcoded id we cannot verify (the exact Nano id is unconfirmed).
+  * GROQ_PLANNER_MODEL and GROQ_PLANNER_URL override the documented defaults.
   * Tier 2 is not built here: a planning failure raises PlannerError and stops.
 """
 
@@ -25,14 +24,13 @@ import httpx
 from thera.contracts import TIER1_TOOLS, ActionSequence, Step, Tool
 from thera.memory.search import MemorySearchService
 
-#: Sensible default model alias. Nebius Token Factory resolves these; if the id
-#: drifts, set NEBIUS_TIER1_MODEL. We do not hardcode a dated snapshot.
-DEFAULT_TIER1_MODEL = "nvidia/nemotron-nano"
+#: Model supported by Groq's official SDK; a model override remains available.
+DEFAULT_TIER1_MODEL = "openai/gpt-oss-20b"
 
-#: Chat-completions suffix appended to NEBIUS_BASE_URL.
+#: Chat-completions suffix appended to GROQ_PLANNER_URL.
 CHAT_COMPLETIONS_PATH = "/chat/completions"
 
-#: Wall-clock budget for a Tier-1 plan. Well above the <500ms target so a slow
+#: Wall-clock budget for a Tier-1 plan. Well above the <1s design target so a slow
 #: plan is measured, not aborted mid-flight; the number is the point.
 DEFAULT_PLAN_TIMEOUT_S = 20.0
 
@@ -116,7 +114,7 @@ def validate_sequence(sequence: ActionSequence) -> ActionSequence:
 
 
 class Tier1Planner:
-    """Nemotron-Nano-backed planner. One HTTP call per transcript."""
+    """OpenAI-compatible planner, using Groq by default. One call per goal."""
 
     def __init__(
         self,
@@ -127,16 +125,16 @@ class Tier1Planner:
         timeout: float = DEFAULT_PLAN_TIMEOUT_S,
         memory: MemorySearchService | None = None,
     ) -> None:
-        self.api_key = api_key if api_key is not None else os.getenv("NEBIUS_API_KEY", "")
+        self.api_key = api_key if api_key is not None else os.getenv("GROQ_API_KEY", "")
         self.base_url = (
             base_url
             if base_url is not None
-            else os.getenv("NEBIUS_BASE_URL", "https://api.tokenfactory.nebius.com/v1")
+            else os.getenv("GROQ_PLANNER_URL", "https://api.groq.com/openai/v1")
         )
         self.model = (
             model
             if model is not None
-            else os.getenv("NEBIUS_TIER1_MODEL", DEFAULT_TIER1_MODEL)
+            else os.getenv("GROQ_PLANNER_MODEL", DEFAULT_TIER1_MODEL)
         )
         self.timeout = timeout
         self._http = http_client or httpx.Client(timeout=timeout)
@@ -157,7 +155,7 @@ class Tier1Planner:
         """
         if not self.api_key:
             raise PlannerError(
-                "NEBIUS_API_KEY is not set; cannot call Nebius Token Factory"
+                "GROQ_API_KEY is not set; connect the planner in Settings"
             )
 
         memory_context = (
@@ -171,7 +169,8 @@ class Tier1Planner:
         except PlannerError:
             raise
         except Exception as exc:  # network/transport/timeout
-            raise PlannerError(f"Tier 1 request failed: {exc}") from exc
+            detail = str(exc).replace(self.api_key, "[redacted]")
+            raise PlannerError(f"Tier 1 request failed ({type(exc).__name__}): {detail}") from None
 
         content = self._extract_content(response)
         sequence = self._parse_sequence(content)
@@ -216,7 +215,7 @@ class Tier1Planner:
         )
         status = getattr(response, "status_code", 200)
         if status >= 400:
-            raise PlannerError(f"Nebius returned HTTP {status}")
+            raise PlannerError(f"Planner returned HTTP {status}")
         return response
 
     @staticmethod

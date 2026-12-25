@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>interaction test</title>
+<style>body{font:12px monospace;white-space:pre}</style></head>
+<body>
+<pre id="out">running…</pre>
+<script>
+const log = [];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function check(name, cond, extra) {
+  log.push((cond ? "PASS  " : "FAIL  ") + name + (extra !== undefined ? "  → " + extra : ""));
+}
+async function load(page, params) {
+  const f = document.createElement("iframe");
+  f.style.cssText = "width:1440px;height:900px;border:0;position:absolute;left:-4000px;top:0";
+  f.src = page + (params || "");
+  document.body.appendChild(f);
+  await new Promise((r) => { f.onload = r; });
+  await sleep(700);
+  return f;
+}
+(async () => {
+  // ---------------- console ----------------
+  let f = await load("console.html", "?scroll=top");
+  let d = f.contentDocument;
+
+  const run = d.querySelector(".run");
+  const toggle = run.querySelector("[data-run-toggle]");
+  toggle.click();
+  check("run card opens", run.dataset.open === "true");
+  toggle.click();
+  check("run card closes", run.dataset.open === "false");
+
+  // queue is capped so it cannot eat the transcript
+  const ql = d.querySelector("[data-queue-list]");
+  check("queue is capped at three rows", ql.clientHeight === 102, ql.clientHeight + "px");
+  check("overflowing queue scrolls", ql.scrollHeight > ql.clientHeight,
+    ql.scrollHeight + " > " + ql.clientHeight);
+  check("composer offers Queue while running", d.querySelector("[data-send]").textContent === "Queue",
+    d.querySelector("[data-send]").textContent);
+
+  const stopBtn = d.querySelector("[data-stop]");
+  const liveRun = stopBtn.closest(".run");
+  stopBtn.click();
+  await sleep(900);
+  check("stop removes the control", !liveRun.querySelector("[data-stop]"));
+  check("stop rewrites the run title", /Stopped by you/.test(liveRun.querySelector(".run-title").textContent),
+    liveRun.querySelector(".run-title").textContent.trim());
+  check("stop clears the running step", !liveRun.querySelector(".step.running"));
+  check("composer offers Send when idle", d.querySelector("[data-send]").textContent === "Send",
+    d.querySelector("[data-send]").textContent);
+  check("placeholder follows the mode",
+    d.querySelector(".composer textarea").placeholder === "Type a goal…",
+    d.querySelector(".composer textarea").placeholder);
+  check("Enter hint follows the mode", d.querySelector("[data-enter-hint]").textContent === "to send",
+    d.querySelector("[data-enter-hint]").textContent);
+  check("interrupt hint hides when idle", d.querySelector("[data-queue-hint]").hidden === true);
+
+  const firstQueue = d.querySelectorAll(".queue-item");
+  firstQueue[0].querySelector("[data-queue-remove]").click();
+  await sleep(300);
+  check("queue count follows removal", d.querySelector("[data-queue-count]").textContent === "4",
+    d.querySelector("[data-queue-count]").textContent);
+  while (d.querySelector(".queue-item")) {
+    d.querySelector(".queue-item [data-queue-remove]").click();
+    await sleep(220);
+  }
+  check("queue hides when empty", d.querySelector("[data-queue]").hidden === true);
+
+  const area = d.querySelector(".composer textarea");
+  area.value = "close the lid";
+  d.querySelector("[data-composer]").requestSubmit();
+  check("composer queues a goal", d.querySelector(".queue-item .q-goal").textContent === "close the lid");
+  check("queue reappears", d.querySelector("[data-queue]").hidden === false);
+  check("composer clears after send", area.value === "");
+
+  f.remove();
+  f = await load("console.html", "?scroll=top");
+  d = f.contentDocument;
+  d.dispatchEvent(new f.contentWindow.KeyboardEvent("keydown", { key: "m", altKey: true, bubbles: true }));
+  await sleep(900);
+  check("Alt+M interrupts the running turn", !d.querySelector("[data-stop]"));
+  check("Alt+M leaves the composer in Send mode", d.querySelector("[data-send]").textContent === "Send",
+    d.querySelector("[data-send]").textContent);
+
+  const themeBtn = d.querySelector("[data-theme-toggle]");
+  const before = d.documentElement.dataset.theme;
+  themeBtn.click();
+  check("theme toggles", d.documentElement.dataset.theme !== before,
+    before + " → " + d.documentElement.dataset.theme);
+  f.remove();
+
+  // ---------------- memory ----------------
+  f = await load("memory.html");
+  d = f.contentDocument;
+  const input = d.querySelector("[data-filter]");
+  const fire = () => input.dispatchEvent(new f.contentWindow.Event("input", { bubbles: true }));
+  input.value = "flights";
+  fire();
+  check("search narrows to one", d.querySelector("[data-filter-count]").textContent === "1 episode",
+    d.querySelector("[data-filter-count]").textContent);
+  check("one row visible", d.querySelectorAll("[data-filter-item]:not([hidden])").length === 1);
+  input.value = "zzzz";
+  fire();
+  check("no-results block shows", d.querySelector("[data-filter-empty]").hidden === false);
+  d.querySelector("[data-filter-clear]").click();
+  check("clear restores six", d.querySelector("[data-filter-count]").textContent === "6 episodes",
+    d.querySelector("[data-filter-count]").textContent);
+  d.querySelector("[data-episode]").click();
+  const epDlg = d.querySelector("#episode-dialog");
+  check("episode dialog opens", epDlg.open === true);
+  check("episode dialog is populated", epDlg.querySelector("[data-ep-quote]").textContent.length > 10);
+  epDlg.querySelector("[data-close-dialog]").click();
+  check("episode dialog closes", epDlg.open === false);
+  f.remove();
+
+  // ---------------- settings ----------------
+  f = await load("settings.html");
+  d = f.contentDocument;
+  const gate = d.querySelector("#vision-toggle");
+  const visionDlg = d.querySelector("#vision-dialog");
+  gate.click();
+  check("vision gate opens disclosure", visionDlg.open === true);
+  check("vision stays off until confirmed", gate.checked === false);
+  d.querySelector("[data-confirm-gate]").click();
+  check("confirm turns vision on", gate.checked === true);
+  check("confirm closes disclosure", visionDlg.open === false);
+
+  const scroller = d.querySelector(".main-scroll");
+  scroller.scrollTop = scroller.scrollHeight;
+  scroller.dispatchEvent(new f.contentWindow.Event("scroll"));
+  await sleep(120);
+  check("toc follows the scroll", d.querySelector('.settings-toc a[aria-current="location"]') !== null,
+    d.querySelector('.settings-toc a[aria-current="location"]')?.textContent.trim());
+
+  const copyValues = Array.from(d.querySelectorAll("[data-copy]")).map((b) => b.getAttribute("data-copy"));
+  check("copy controls name real paths", copyValues.length > 0 && copyValues.every((v) => v.startsWith("~/.thera/")),
+    copyValues.join(" | "));
+  check("provider rows no longer offer export copies",
+    !Array.from(d.querySelectorAll("[data-key-leg] [data-copy]")).length);
+  f.remove();
+
+  // ---------------- chip ----------------
+  f = await load("chip.html");
+  d = f.contentDocument;
+  const stage = d.querySelector("[data-chip-stage]");
+  d.querySelector('[data-chip-state="listening"]').click();
+  check("chip preview switches state", stage.dataset.chip === "listening", stage.dataset.chip);
+  d.querySelector("[data-toggle-composer]").click();
+  check("chip composer expands", stage.dataset.composer === "open", stage.dataset.composer);
+  f.remove();
+
+  // ---------------- layout at 1440×900 ----------------
+  for (const p of ["console.html", "memory.html", "settings.html", "first-run.html", "chip.html"]) {
+    f = await load(p);
+    d = f.contentDocument;
+    const de = d.scrollingElement;
+    check(p + " document does not scroll", de.scrollHeight === de.clientHeight,
+      de.scrollHeight + "/" + de.clientHeight);
+    check(p + " no horizontal overflow", de.scrollWidth === de.clientWidth,
+      de.scrollWidth + "/" + de.clientWidth);
+    const nav = d.querySelector('.nav-item[aria-current="page"], .setup-item.is-current');
+    if (nav) {
+      const r = nav.getBoundingClientRect();
+      const rail = nav.closest("aside").getBoundingClientRect();
+      check(p + " active nav is full-bleed", Math.round(r.left - rail.left) === 0,
+        "left " + Math.round(r.left - rail.left) + ", right " + Math.round(rail.right - r.right));
+    }
+    f.remove();
+  }
+
+  // ---------------- key-state propagation ----------------
+  f = await load("settings.html", "?keys=rejected");
+  d = f.contentDocument;
+  check("rejected leg lowers the head count",
+    d.querySelector("[data-legs-count]").textContent === "2 legs up",
+    d.querySelector("[data-legs-count]").textContent);
+  check("rejected leg shows in the rail",
+    d.querySelector('[data-rail-leg="stt"] .leg-state').textContent === "rejected",
+    d.querySelector('[data-rail-leg="stt"] .leg-state').textContent);
+  check("rejected key is still counted as stored",
+    d.querySelector("[data-key-count]").textContent === "3",
+    d.querySelector("[data-key-count]").textContent);
+  f.remove();
+
+  f = await load("settings.html", "?keys=absent");
+  d = f.contentDocument;
+  check("absent legs zero the head count",
+    d.querySelector("[data-legs-count]").textContent === "0 legs up",
+    d.querySelector("[data-legs-count]").textContent);
+  check("absent legs zero the stored count",
+    d.querySelector("[data-key-count]").textContent === "0",
+    d.querySelector("[data-key-count]").textContent);
+  f.remove();
+
+  document.getElementById("out").textContent = log.join("\n");
+  document.title = "done";
+})();
+</script>
+</body></html>

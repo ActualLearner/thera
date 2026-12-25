@@ -323,6 +323,24 @@ class EndpointingController:
         self._evidence = None
         self._fired = None
 
+    def reconfigure(self, classifier: CompletenessClassifier | None) -> None:
+        """Swap the accelerator classifier in place (ticket 27 apply-keys).
+
+        NEXT-PARTIAL semantics: an ``observe_partial`` call already past its
+        entry checks keeps the classifier it read; the swap is what the next
+        partial — and so the next turn's accelerator — picks up. Silence,
+        evidence and the committed decision are untouched: a key change never
+        re-decides a turn that already ended.
+        """
+        if classifier is not None and not callable(
+            getattr(classifier, "is_complete", None)
+        ):
+            raise ValueError(
+                "classifier must provide is_complete(partial_transcript), "
+                f"got {type(classifier).__name__}"
+            )
+        self._classifier = classifier
+
     # -- inputs ------------------------------------------------------------
 
     def observe_partial(self, partial_transcript: str) -> bool | None:

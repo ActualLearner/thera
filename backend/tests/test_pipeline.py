@@ -6,6 +6,7 @@ injected, so the whole slice runs with a fake controller and a stub planner.
 
 from __future__ import annotations
 
+import pytest
 from typing import Any
 
 from thera.audio.stt import TranscriptEvent
@@ -391,3 +392,102 @@ def test_pipeline_reports_a_nul_bash_step_instead_of_raising():
     assert result.succeeded is False
     assert result.results[0].reason == "denied_by_policy"
     assert events[-1].state == HudState.STOPPED
+
+
+# --------------------------------------------------------------------------
+# Ticket 27: reconfigure — swap a live STT/planner client for the NEXT turn
+# --------------------------------------------------------------------------
+
+
+def test_reconfigure_swaps_the_planner_for_the_next_turn_not_the_in_flight_one():
+    """A client installed while a turn is still executing does not touch that
+    turn (deliberate next-turn semantics); the following turn uses it."""
+    events: list[HudEvent] = []
+    old_sequence = ActionSequence(steps=[Step("xdg-open", {"target": "https://old"})])
+    new_sequence = ActionSequence(steps=[Step("xdg-open", {"target": "https://new"})])
+    next_planner = StubPlanner(new_sequence)
+    holder: dict[str, Any] = {}
+
+    class MidTurnSwapPlanner:
+        """Answers with the old sequence — and swaps the planner in transit."""
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def plan(self, transcript: str, pc_profile: dict | None = None):
+            self.calls += 1
+            holder["pipeline"].reconfigure(planner=next_planner)
+            return old_sequence
+
+    swap_planner = MidTurnSwapPlanner()
+    pipeline = Pipeline(
+        stt=FakeSTT("open old"),
+        planner=swap_planner,
+        executor=Executor(RecordingController()),
+        emit=events.append,
+    )
+    holder["pipeline"] = pipeline
+
+    first = pipeline.handle_utterance(b"pcm")
+
+    # The in-flight turn dispatched what the OLD client read — the swap did
+    # not rewrite it mid-request.
+    assert first.succeeded is True
+    assert first.sequence.steps == old_sequence.steps
+    assert swap_planner.calls == 1
+    assert next_planner.calls == [], "a mid-request swap must wait for the next turn"
+
+    second = pipeline.handle_utterance(b"pcm")
+
+    assert second.sequence.steps == new_sequence.steps
+    assert next_planner.calls == [("open old", None)]
+
+
+def test_reconfigure_leaves_the_other_collaborator_unchanged():
+    old_stt = FakeSTT("open old")
+    replacement_stt = FakeSTT("open new")
+    pipeline = Pipeline(
+        stt=old_stt,
+        planner=StubPlanner(ActionSequence(steps=[])),
+        executor=Executor(RecordingController()),
+    )
+    original_planner = pipeline._planner  # noqa: SLF001
+
+    pipeline.reconfigure(stt=replacement_stt)
+
+    assert pipeline._stt is replacement_stt  # noqa: SLF001
+    assert pipeline._planner is original_planner  # noqa: SLF001
+
+
+def test_reconfigure_with_no_arguments_changes_nothing():
+    pipeline = Pipeline(
+        stt=FakeSTT("open old"),
+        planner=StubPlanner(ActionSequence(steps=[])),
+        executor=Executor(RecordingController()),
+    )
+    before_stt = pipeline._stt  # noqa: SLF001
+    before_planner = pipeline._planner  # noqa: SLF001
+
+    pipeline.reconfigure()
+
+    assert pipeline._stt is before_stt  # noqa: SLF001
+    assert pipeline._planner is before_planner  # noqa: SLF001
+
+
+def test_reconfigure_validates_the_shape_like_the_constructor():
+    pipeline = Pipeline(
+        stt=FakeSTT("open old"),
+        planner=StubPlanner(ActionSequence(steps=[])),
+        executor=Executor(RecordingController()),
+    )
+    before_stt = pipeline._stt  # noqa: SLF001
+    before_planner = pipeline._planner  # noqa: SLF001
+
+    with pytest.raises(ValueError):
+        pipeline.reconfigure(stt=object())
+    with pytest.raises(ValueError):
+        pipeline.reconfigure(planner=object())
+
+    # A wrong shape swapped nothing.
+    assert pipeline._stt is before_stt  # noqa: SLF001
+    assert pipeline._planner is before_planner  # noqa: SLF001

@@ -198,6 +198,39 @@ class Pipeline:
 
     # -- public API --------------------------------------------------------
 
+    def reconfigure(
+        self,
+        *,
+        stt: _STT | None = None,
+        planner: _Planner | None = None,
+    ) -> None:
+        """Swap a live STT/planner client in place (ticket 27 apply-keys).
+
+        Replaces only the provided collaborator; the other is left untouched.
+        ``None`` for both does nothing but still validates the (absent) values.
+
+        NEXT-TURN semantics: a turn already inside ``handle_transcript`` keeps
+        the client it read — ``handle_utterance``/``handle_transcript`` resolve ``self._stt``/``self._planner`` at the
+        point of use, so a client swapped mid-request would split one turn
+        across two provider keys. That is deliberate: never swap a client
+        mid-request. A client installed after the current turn finishes is
+        what the next turn picks up.
+        """
+        if stt is not None and not callable(getattr(stt, "transcribe", None)):
+            raise ValueError(
+                "stt must provide transcribe(audio), "
+                f"got {type(stt).__name__}"
+            )
+        if planner is not None and not callable(getattr(planner, "plan", None)):
+            raise ValueError(
+                "planner must provide plan(transcript, pc_profile), "
+                f"got {type(planner).__name__}"
+            )
+        if stt is not None:
+            self._stt = stt
+        if planner is not None:
+            self._planner = planner
+
     def handle_audio_source(self, source: EndpointedAudioSource) -> PipelineResult:
         """Default voice trigger: endpointing decides *when* the turn ends.
 

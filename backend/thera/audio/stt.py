@@ -29,7 +29,7 @@ Two transports live here:
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any, Callable, Iterable, Iterator, Protocol
 
@@ -424,12 +424,20 @@ class StreamingSTT:
         self.config = config
 
     @classmethod
-    def from_env(cls) -> "StreamingSTT":
+    def from_env(cls, api_key: str | None = None) -> "StreamingSTT":
         """Selection order (ticket 22 item 2): a `DEEPGRAM_API_KEY` selects
         the real Deepgram streaming transport; every other env shape keeps
         today's behavior exactly — the honest Parakeet stub. A Nebius key
-        alone does NOT invent a Nebius streaming endpoint."""
+        alone does NOT invent a Nebius streaming endpoint.
+
+        Ticket 27 adds the BYOK override: an explicit ``api_key`` (already
+        resolved by the composition's key precedence) replaces the env value
+        — including ``""``, which pins "no Deepgram key" and keeps the stub
+        selected even on a machine that exports ``DEEPGRAM_API_KEY``. ``None``
+        keeps the env-only behaviour unchanged."""
         deepgram = DeepgramConfig.from_env()
+        if api_key is not None:
+            deepgram = replace(deepgram, api_key=api_key)
         if deepgram.api_key:
             return cls(transport=DeepgramStreamingTransport(deepgram), config=deepgram)
         config = ParakeetConfig.from_env()

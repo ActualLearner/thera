@@ -75,3 +75,33 @@ export function normalizeGoal(text) {
   const trimmed = text.trim();
   return trimmed.length > 0 ? trimmed : null;
 }
+
+/**
+ * The composer's copy for the current run state (approved v3).
+ *
+ * One control, one meaning: while a turn runs the primary action queues the
+ * goal for after it, so the label says `Queue`; when idle it sends now, so the
+ * label says `Send`. The placeholder and the Enter hint follow the same state,
+ * and the Alt+M interrupt hint only exists while there is something to
+ * interrupt.
+ *
+ * @param {boolean} running
+ * @returns {{label: string, placeholder: string, enterHint: string, queueNote: string, interruptHint: boolean}}
+ */
+export function composerMode(running) {
+  return running
+    ? {
+        label: 'Queue',
+        placeholder: 'Queue a goal for after this turn…',
+        enterHint: 'to queue',
+        queueNote: 'runs after this turn',
+        interruptHint: true,
+      }
+    : {
+        label: 'Send',
+        placeholder: 'Type a goal…',
+        enterHint: 'to send',
+        queueNote: 'runs next',
+        interruptHint: false,
+      };
+}

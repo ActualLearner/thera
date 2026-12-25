@@ -25,6 +25,19 @@ from thera.audio.capture import (
 from thera.audio.endpointing import EndpointDecision, EndpointReason
 from thera.composition import (
     CompositionApp,
+    EpisodesListed,
+    EpisodesOutcome,
+    EpisodesUnavailable,
+    InterruptRequested,
+    KeysChanged,
+    KeysListed,
+    KeysOutcome,
+    KeysProbeStarted,
+    KeysUnavailable,
+    SettingsChanged,
+    SettingsListed,
+    SettingsOutcome,
+    SettingsUnavailable,
     TypedGoalDropped,
     TypedGoalQueued,
     TypedGoalOutcome,
@@ -39,11 +52,20 @@ from thera.interrupts.barge_in import (
     Steer,
     decision_from_label,
 )
+from thera.keys import KeyLeg
 from thera.queue.deferred import (
+    EpisodesCommand,
+    InterruptCommand,
     InvalidSidecarCommand,
     InvokeGoalCommand,
     CancelGoalCommand,
+    KeysProbeCommand,
+    KeysRemoveCommand,
+    KeysSetCommand,
+    KeysStatusCommand,
     UtteranceCommand,
+    SettingsSetCommand,
+    SettingsStatusCommand,
     parse_sidecar_command,
 )
 from thera.contracts import InterruptLabel
@@ -180,14 +202,22 @@ def test_the_interrupt_decision_union_is_closed() -> None:
 
 
 def test_the_sidecar_command_union_is_closed() -> None:
-    """Exactly the four stdin commands; a new command line must parse into a
-    fifth variant (and be dispatched everywhere) or this fails."""
+    """Exactly the twelve stdin commands; a new command line must parse into a
+    thirteenth variant (and be dispatched everywhere) or this fails."""
 
     variants = set(get_type_hints(parse_sidecar_command)["return"].__args__)
     assert variants == {
         CancelGoalCommand,
         InvokeGoalCommand,
         UtteranceCommand,
+        InterruptCommand,
+        EpisodesCommand,
+        KeysStatusCommand,
+        KeysSetCommand,
+        KeysRemoveCommand,
+        KeysProbeCommand,
+        SettingsStatusCommand,
+        SettingsSetCommand,
         InvalidSidecarCommand,
     }
 
@@ -195,6 +225,14 @@ def test_the_sidecar_command_union_is_closed() -> None:
         CancelGoalCommand("g1"),
         InvokeGoalCommand("goal"),
         UtteranceCommand("stop"),
+        InterruptCommand(),
+        EpisodesCommand(50),
+        KeysStatusCommand(),
+        KeysSetCommand(KeyLeg.STT, "sample-key"),
+        KeysRemoveCommand(KeyLeg.PLANNER),
+        KeysProbeCommand(KeyLeg.CLASSIFIER),
+        SettingsStatusCommand(),
+        SettingsSetCommand("voice_capture", True),
         InvalidSidecarCommand("reason"),
     ):
         match command:
@@ -207,6 +245,26 @@ def test_the_sidecar_command_union_is_closed() -> None:
             case UtteranceCommand(transcript=transcript):
                 role = "barge-in"
                 assert transcript
+            case InterruptCommand():
+                role = "explicit interrupt"
+            case EpisodesCommand(limit=limit):
+                role = "memory read"
+                assert limit > 0
+            case KeysStatusCommand():
+                role = "keys read"
+            case KeysSetCommand(leg=leg, key=key):
+                role = "keys store"
+                assert key
+                assert isinstance(leg, KeyLeg)
+            case KeysRemoveCommand() | KeysProbeCommand():
+                role = "keys store"
+                assert isinstance(command.leg, KeyLeg)
+            case SettingsStatusCommand():
+                role = "settings read"
+            case SettingsSetCommand(field=field_name, value=value):
+                role = "settings write"
+                assert field_name
+                assert type(value) is bool or isinstance(value, str)
             case InvalidSidecarCommand():
                 role = "degraded"
             case _ as unreachable:
@@ -215,9 +273,11 @@ def test_the_sidecar_command_union_is_closed() -> None:
 
 
 def test_the_typed_goal_outcome_surface_is_exhaustive() -> None:
-    """``stdin_command``'s outcome surface names exactly these four arms =
-    what a caller must handle to consume a stdin line (the queue outcome
-    union, invalid lines, the typed-goal outcomes, and barge-in outcomes)."""
+    """``stdin_command``'s outcome surface names exactly these arms = what a
+    caller must handle to consume a stdin line (the queue outcome union,
+    invalid lines, the typed-goal outcomes, barge-in outcomes, the ticket-25
+    episodes outcomes, the ticket-27 keys outcomes, and the ticket-26
+    settings outcomes)."""
 
     from thera.interrupts.barge_in import InterruptOutcome
     from thera.queue.deferred import (
@@ -226,13 +286,18 @@ def test_the_typed_goal_outcome_surface_is_exhaustive() -> None:
     )
 
     # get_type_hints flattens the two aliases, so the witness is the flattened
-    # space: every QueueOutcome variant + invalid + typed + barge-in outcomes.
+    # space: every QueueOutcome variant + invalid + typed + barge-in + memory
+    # + keys outcomes.
     arms = set(get_type_hints(CompositionApp.stdin_command)["return"].__args__)
     assert arms == (
         set(get_args(QueueOutcome))
         | {_Invalid}
         | set(get_args(TypedGoalOutcome))
         | {InterruptOutcome}
+        | {InterruptRequested}
+        | set(get_args(EpisodesOutcome))
+        | set(get_args(KeysOutcome))
+        | set(get_args(SettingsOutcome))
     )
 
     for outcome in (
@@ -249,6 +314,89 @@ def test_the_typed_goal_outcome_surface_is_exhaustive() -> None:
             case TypedGoalDropped():
                 role = "refused"
                 assert outcome.reason
+            case _ as unreachable:
+                assert_never(unreachable)
+        assert role
+
+
+def test_the_episodes_outcome_union_is_closed() -> None:
+    """Ticket 25: one memory read either lists real rows or names why it
+    cannot; both arms are dispatched here so a third arm fails first."""
+    assert set(get_args(EpisodesOutcome)) == {EpisodesListed, EpisodesUnavailable}
+    for outcome in (
+        EpisodesListed(count=2, readable=True),
+        EpisodesUnavailable(reason="episode store is not wired"),
+    ):
+        match outcome:
+            case EpisodesListed(count=count):
+                role = "rows listed"
+                assert count >= 0
+            case EpisodesUnavailable(reason=reason):
+                role = "labelled"
+                assert reason
+            case _ as unreachable:
+                assert_never(unreachable)
+        assert role
+
+
+def test_the_keys_outcome_union_is_closed() -> None:
+    """Ticket 27: a keys command lists, changes, starts a probe, or names why
+    it could not; every arm is dispatched here so a fifth fails first."""
+    assert set(get_args(KeysOutcome)) == {
+        KeysListed,
+        KeysChanged,
+        KeysProbeStarted,
+        KeysUnavailable,
+    }
+    for outcome in (
+        KeysListed(count=2),
+        KeysChanged(leg=KeyLeg.STT, present=True, reason=None),
+        KeysProbeStarted(leg=KeyLeg.STT),
+        KeysUnavailable(reason="no keys frame sink wired"),
+    ):
+        match outcome:
+            case KeysListed(count=count):
+                role = "keys read"
+                assert count >= 0
+            case KeysChanged(leg=leg, present=present):
+                role = "keys store"
+                assert isinstance(leg, KeyLeg)
+                assert present in (True, False)
+            case KeysProbeStarted(leg=leg):
+                role = "probe off the stdin loop"
+                assert isinstance(leg, KeyLeg)
+            case KeysUnavailable(reason=reason):
+                role = "labelled"
+                assert reason
+            case _ as unreachable:
+                assert_never(unreachable)
+        assert role
+
+
+def test_the_settings_outcome_union_is_closed() -> None:
+    """Ticket 26: a settings command lists, changes, or names why it could
+    not; every arm is dispatched here so a fourth fails first."""
+    assert set(get_args(SettingsOutcome)) == {
+        SettingsListed,
+        SettingsChanged,
+        SettingsUnavailable,
+    }
+    for outcome in (
+        SettingsListed(),
+        SettingsChanged(field="voice_capture", saved=True, reason=None),
+        SettingsChanged(field="voice_capture", saved=False, reason="read-only disk"),
+        SettingsUnavailable(reason="no settings frame sink wired"),
+    ):
+        match outcome:
+            case SettingsListed():
+                role = "settings read"
+            case SettingsChanged(field=field_name, saved=saved):
+                role = "settings write"
+                assert field_name
+                assert saved in (True, False)
+            case SettingsUnavailable(reason=reason):
+                role = "labelled"
+                assert reason
             case _ as unreachable:
                 assert_never(unreachable)
         assert role

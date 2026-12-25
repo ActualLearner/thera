@@ -164,12 +164,21 @@ test('the demo script reduces to the expected story end state', () => {
   const clock = fixedClock();
   const hudEvents = DEMO_EVENTS.filter((e) => !e.queue && !e.chat);
   const v = reduceAll(initialView(), hudEvents, clock);
-  assert.equal(v.state, HudStates.DONE);
-  assert.equal(v.stepIndex, null, 'done clears the step counter');
+  assert.equal(v.state, HudStates.EXECUTING, 'the drained goal is still running');
+  assert.equal(v.stepIndex, 2, 'the second drained step is in flight');
   assert.equal(v.transcript, 'open Chrome to YouTube and play my channel');
   assert.deepEqual(
     v.log.map((e) => e.state),
-    ['listening', 'executing', 'executing', 'trying_again', 'executing', 'done'],
+    [
+      'listening',
+      'executing',
+      'executing',
+      'trying_again',
+      'executing',
+      'done',
+      'executing',
+      'executing',
+    ],
   );
 });
 

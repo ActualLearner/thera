@@ -450,6 +450,26 @@ class BargeInController:
         with self._lock:
             return self._last_outcome
 
+    def reconfigure(self, classifier: InterruptClassifier) -> None:
+        """Swap the classifier seam in place (ticket 27 apply-keys).
+
+        NEXT-TURN semantics, deliberately the same as the pipeline's: an
+        ``observe()`` that has already passed its entry checks keeps the
+        classifier it resolved (the classification call itself reads
+        ``self._classifier`` after the entry lock hold, so a swap can at worst
+        race one in-flight observation across the old/new seam — never an
+        effect or a decision already applied). A classifier installed after
+        the current classification lands is what the next observation picks
+        up. The FSM state, epoch and abort latch are untouched.
+        """
+        if not callable(getattr(classifier, "classify_interrupt", None)):
+            raise ValueError(
+                "classifier must provide classify_interrupt(transcript), "
+                f"got {type(classifier).__name__}"
+            )
+        with self._lock:
+            self._classifier = classifier
+
     def execution_started(self) -> None:
         """Begin a sequence: arm the FSM and clear any previous abort latch."""
         self._reentry.check("execution_started")

@@ -45,6 +45,8 @@ import time
 from dataclasses import dataclass, replace
 from typing import Callable, assert_never, final
 
+from thera.keys import KeyLeg
+
 #: ADR-0003: FIFO, in-memory, max five for the hackathon.
 QUEUE_LIMIT = 5
 
@@ -525,13 +527,131 @@ class UtteranceCommand:
 
 
 @dataclass(frozen=True)
+class InterruptCommand:
+    """The console's explicit interrupt (ticket 24): ``{"type":"interrupt"}``.
+
+    Unlike ``utterance`` there is no transcript and no classifier: the user
+    pressed Stop / Alt+M, so the request goes straight to the shared
+    AbortToken. The turn ends ``stopped`` and its queue drain runs the first
+    deferred goal, exactly as a spoken abort would.
+    """
+
+
+@dataclass(frozen=True)
+class EpisodesCommand:
+    """The Memory page's read-only store query (ticket 25):
+    ``{"type":"episodes","limit":N}``.
+
+    The backend owns ``episodes.db``; the HUD never reads SQLite itself. The
+    limit is bounded by the parser (1..1000) so a malformed line cannot ask
+    the backend to read an unbounded log.
+    """
+
+    limit: int
+
+
+@dataclass(frozen=True)
+class KeysStatusCommand:
+    """The Settings page's keys read (ticket 27): ``{"type":"keys_status"}``.
+
+    The answer is a ``keys`` frame on the wire (path, per-leg source + mask,
+    last probe) — never key material; the mask is the only rendering.
+    """
+
+
+@dataclass(frozen=True)
+class KeysSetCommand:
+    """Store one leg's key (ticket 27): ``{"type":"keys_set","leg":…,"key":…}``.
+
+    The parser validates the leg against the three-leg domain and requires a
+    non-empty string key. The key is *never* echoed into an invalid reason —
+    the parse boundary is log-safety territory too.
+    """
+
+    leg: KeyLeg
+    key: str
+
+
+@dataclass(frozen=True)
+class KeysRemoveCommand:
+    """Remove one leg's stored key (ticket 27): ``{"type":"keys_remove",
+    "leg":…}``."""
+
+    leg: KeyLeg
+
+
+@dataclass(frozen=True)
+class KeysProbeCommand:
+    """Probe one leg's resolved key (ticket 27): ``{"type":"keys_probe",
+    "leg":…}``. The real request runs off the stdin loop; the frame carries
+    the labelled result."""
+
+    leg: KeyLeg
+
+
+@dataclass(frozen=True)
+class SettingsStatusCommand:
+    """The Settings page's typed-settings read (ticket 26):
+    ``{"type":"settings_status"}``. The answer is a ``settings`` frame with
+    values, the boot snapshot, the store's honest status, and real paths."""
+
+
+@dataclass(frozen=True)
+class SettingsSetCommand:
+    """Store one typed setting (ticket 26): ``{"type":"settings_set",
+    "field":…,"value":…}``.
+
+    The parser only checks the envelope (a non-empty field name and a JSON
+    scalar value); the settings store validates the field name and type and
+    returns an actionable reason. Values are never echoed into an invalid
+    reason, because a misplaced secret must not reach a log.
+    """
+
+    field: str
+    value: object
+
+
+def _parse_key_leg(value: object) -> KeyLeg | None:
+    """A sidecar leg field → :class:`KeyLeg`, or ``None`` when not one of
+    the three known legs (malformed values are labelled invalid, never
+    echoed — a leg field could carry a key pasted into the wrong place)."""
+    if isinstance(value, KeyLeg):
+        return value
+    if isinstance(value, str):
+        try:
+            return KeyLeg(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _invalid_key_leg(command_type: str) -> InvalidSidecarCommand:
+    return InvalidSidecarCommand(
+        f"{command_type} needs a leg named stt, classifier, or planner"
+    )
+
+
+@dataclass(frozen=True)
 class InvalidSidecarCommand:
     """A malformed/unknown command line; the caller logs it and moves on."""
 
     reason: str
 
 
-SidecarCommand = CancelGoalCommand | InvokeGoalCommand | UtteranceCommand | InvalidSidecarCommand
+SidecarCommand = (
+    CancelGoalCommand
+    | InvokeGoalCommand
+    | UtteranceCommand
+    | InterruptCommand
+    | EpisodesCommand
+    | KeysStatusCommand
+    | KeysSetCommand
+    | KeysRemoveCommand
+    | KeysProbeCommand
+    | SettingsStatusCommand
+    | SettingsSetCommand
+    | InvalidSidecarCommand
+)
 
 
 def parse_sidecar_command(line: object) -> SidecarCommand:
@@ -579,6 +699,56 @@ def parse_sidecar_command(line: object) -> SidecarCommand:
                     f"got {transcript!r}"
                 )
             return UtteranceCommand(transcript.strip())
+        case "interrupt":
+            return InterruptCommand()
+        case "episodes":
+            limit = payload.get("limit", 200)
+            if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+                return InvalidSidecarCommand(
+                    f"episodes needs a positive integer limit, got {limit!r}"
+                )
+            return EpisodesCommand(min(limit, 1000))
+        case "keys_status":
+            return KeysStatusCommand()
+        case "keys_set":
+            leg = _parse_key_leg(payload.get("leg"))
+            if leg is None:
+                # The malformed value is never echoed: a leg field could be
+                # carrying a key pasted into the wrong place.
+                return _invalid_key_leg("keys_set")
+            key = payload.get("key")
+            if not isinstance(key, str) or not key.strip():
+                return InvalidSidecarCommand(
+                    "keys_set needs a non-empty string key"
+                )
+            return KeysSetCommand(leg=leg, key=key.strip())
+        case "keys_remove":
+            leg = _parse_key_leg(payload.get("leg"))
+            if leg is None:
+                return _invalid_key_leg("keys_remove")
+            return KeysRemoveCommand(leg=leg)
+        case "keys_probe":
+            leg = _parse_key_leg(payload.get("leg"))
+            if leg is None:
+                return _invalid_key_leg("keys_probe")
+            return KeysProbeCommand(leg=leg)
+        case "settings_status":
+            return SettingsStatusCommand()
+        case "settings_set":
+            field_name = payload.get("field")
+            if not isinstance(field_name, str) or not field_name.strip():
+                return InvalidSidecarCommand(
+                    "settings_set needs a non-empty string field"
+                )
+            value = payload.get("value")
+            # The seven typed settings are booleans or enum strings. Anything
+            # else is refused at the trust boundary; the raw value is never
+            # echoed into the reason.
+            if type(value) is not bool and not isinstance(value, str):
+                return InvalidSidecarCommand(
+                    "settings_set needs a boolean or string value"
+                )
+            return SettingsSetCommand(field=field_name.strip(), value=value)
         case _:
             return InvalidSidecarCommand(f"unknown sidecar command {command_type!r}")
 
@@ -739,6 +909,26 @@ class DeferredQueue:
                     "utterance is not a queue command; it is dispatched by "
                     "the composition entry"
                 )
+            case InterruptCommand():
+                return InvalidSidecarCommand(
+                    "interrupt is not a queue command; it is dispatched by "
+                    "the composition entry"
+                )
+            case EpisodesCommand():
+                return InvalidSidecarCommand(
+                    "episodes is not a queue command; it is dispatched by "
+                    "the composition entry"
+                )
+            case KeysStatusCommand() | KeysSetCommand() | KeysRemoveCommand() | KeysProbeCommand():
+                return InvalidSidecarCommand(
+                    "keys command is not a queue command; it is dispatched by "
+                    "the composition entry"
+                )
+            case SettingsStatusCommand() | SettingsSetCommand():
+                return InvalidSidecarCommand(
+                    "settings command is not a queue command; it is dispatched "
+                    "by the composition entry"
+                )
             case InvalidSidecarCommand():
                 return command
             case _ as unreachable:
@@ -799,6 +989,10 @@ __all__ = [
     "InvalidSidecarCommand",
     "InvokeGoalCommand",
     "InvokeNow",
+    "KeysProbeCommand",
+    "KeysRemoveCommand",
+    "KeysSetCommand",
+    "KeysStatusCommand",
     "NoChange",
     "NotAQueueCommand",
     "NothingQueued",
@@ -814,6 +1008,8 @@ __all__ = [
     "QueueVoiceOutcome",
     "SequenceFinished",
     "SequenceStarted",
+    "SettingsSetCommand",
+    "SettingsStatusCommand",
     "SidecarCommand",
     "TakeNext",
     "UtteranceCommand",

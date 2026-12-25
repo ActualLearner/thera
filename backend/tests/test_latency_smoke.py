@@ -48,9 +48,9 @@ def _run(
 ) -> tuple[FakeController, str]:
     """Run latency_smoke.main() with the API key faked and fakes injected."""
 
-    # The module reads NEBIUS_API_KEY at call time — fake it instead of the
+    # The module reads GROQ_API_KEY at call time — fake it instead of the
     # real credential.
-    monkeypatch.setenv("NEBIUS_API_KEY", "fake-key")
+    monkeypatch.setenv("GROQ_API_KEY", "fake-key")
     controller = FakeController()
     monkeypatch.setattr(latency_smoke, "Tier1Planner", lambda: FakePlanner(sequence))
     monkeypatch.setattr(latency_smoke, "LinuxController", lambda: controller)

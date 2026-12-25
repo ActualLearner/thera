@@ -126,6 +126,25 @@ def test_plan_parses_model_json_into_action_sequence():
     assert seq.confidence == 0.9
 
 
+def test_groq_key_plans_without_nebius(monkeypatch):
+    monkeypatch.delenv("NEBIUS_API_KEY", raising=False)
+    monkeypatch.setenv("GROQ_API_KEY", "test-groq-key")
+    monkeypatch.delenv("GROQ_PLANNER_MODEL", raising=False)
+    monkeypatch.delenv("GROQ_PLANNER_URL", raising=False)
+    client = FakeHttpClient(
+        _chat_completion(_plan_json([
+            {"tool": "xdg-open", "args": {"target": "https://youtube.com"}}
+        ]))
+    )
+
+    sequence = Tier1Planner(http_client=client).plan("open youtube")
+
+    assert sequence.steps[0].args == {"target": "https://youtube.com"}
+    assert client.calls[0]["url"] == "https://api.groq.com/openai/v1/chat/completions"
+    assert client.calls[0]["headers"]["Authorization"] == "Bearer test-groq-key"
+    assert client.calls[0]["json"]["model"] == "openai/gpt-oss-20b"
+
+
 def test_plan_sends_transcript_in_request():
     planner, client = _planner(
         _chat_completion(_plan_json([{"tool": "xdg-open", "args": {"target": "https://x"}}]))
@@ -224,6 +243,19 @@ def test_plan_raises_on_http_error():
         planner.plan("open youtube")
 
 
+def test_transport_failure_does_not_expose_the_planner_key():
+    planner = Tier1Planner(
+        api_key="sensitive-test-key",
+        http_client=FakeHttpClient(RuntimeError("failed with sensitive-test-key")),
+    )
+
+    with pytest.raises(PlannerError) as caught:
+        planner.plan("open youtube")
+
+    assert "sensitive-test-key" not in str(caught.value)
+    assert "RuntimeError" in str(caught.value)
+
+
 def test_plan_raises_clearly_when_api_key_missing():
     planner = Tier1Planner(api_key="", base_url="https://x/v1", model="nano")
 
@@ -248,14 +280,14 @@ def test_tolerates_model_wrapping_json_in_markdown_fence():
 
 
 def test_model_defaults_from_env(monkeypatch):
-    monkeypatch.setenv("NEBIUS_TIER1_MODEL", "nano-from-env")
+    monkeypatch.setenv("GROQ_PLANNER_MODEL", "model-from-env")
     planner = Tier1Planner(api_key="k", base_url="https://x/v1")
 
-    assert planner.model == "nano-from-env"
+    assert planner.model == "model-from-env"
 
 
 def test_planner_has_a_model_default_without_env(monkeypatch):
-    monkeypatch.delenv("NEBIUS_TIER1_MODEL", raising=False)
+    monkeypatch.delenv("GROQ_PLANNER_MODEL", raising=False)
     planner = Tier1Planner(api_key="k", base_url="https://x/v1")
 
     assert planner.model  # a sensible, non-empty default

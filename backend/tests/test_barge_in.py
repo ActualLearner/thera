@@ -1455,3 +1455,61 @@ def test_popen_runner_maps_timeout_to_timeout_expired_and_kills() -> None:
         runner(["sleep", "99"], 0.01)
 
     assert process.killed is True
+
+
+# --------------------------------------------------------------------------
+# Ticket 27: reconfigure — swap the classifier for the NEXT observation
+# --------------------------------------------------------------------------
+
+
+def test_reconfigure_swaps_the_classifier_for_the_next_observation():
+    """The swapped-in classifier classifies the next observe(); the swapped
+    one saw nothing. FSM state and the abort latch are untouched."""
+    controller, classifier, kill, _token = _controller(InterruptLabel.IGNORE)
+    replacement = FakeClassifier(InterruptLabel.ABORT)
+
+    controller.reconfigure(_as_classifier(replacement))
+
+    controller.execution_started()
+    outcome = controller.observe("stop now")
+    assert isinstance(outcome.decision, Abort)
+    assert classifier.calls == [], "the swapped-out classifier must see nothing"
+    assert replacement.calls == ["stop now"]
+
+
+def test_reconfigure_keeps_the_fsm_lifecycle_intact_across_the_swap():
+    """A swap between executions neither aborts a fresh execution nor re-arms
+    a dead one: the new execution starts from Idle with the new classifier."""
+    controller, _classifier, kill, token = _controller(InterruptLabel.ABORT)
+    # Two answers: the fake is consumed FIFO, so the second execution needs
+    # its own ABORT to prove the swapped-in classifier still answers after a
+    # completed sequence (a single answer would fall back to IGNORE).
+    replacement = FakeClassifier(InterruptLabel.ABORT, InterruptLabel.ABORT)
+    controller.reconfigure(_as_classifier(replacement))
+
+    controller.execution_started()
+    controller.observe("stop it")
+    assert kill.calls == 1
+    controller.execution_completed()
+    assert controller.state == Idle()
+
+    # A fresh execution with the same (reconfigured) controller aborts again.
+    controller.execution_started()
+    controller.observe("and again")
+    controller.execution_completed()
+    assert kill.calls == 2
+
+
+def test_reconfigure_validates_the_classifier_shape_like_the_constructor():
+    controller, classifier, _kill, _token = _controller(InterruptLabel.IGNORE)
+    before = classifier
+
+    with pytest.raises(ValueError):
+        controller.reconfigure(cast(InterruptClassifier, object()))
+
+    # A wrong shape swapped nothing: the original classifier still answers.
+    controller.execution_started()
+    controller.observe("still here")
+    assert classifier.calls == ["still here"]
+    assert controller.last_outcome is not None
+    assert controller.last_outcome.decision.degraded is False

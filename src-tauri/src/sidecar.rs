@@ -23,8 +23,9 @@ use tauri_plugin_shell::ShellExt;
 
 use crate::hud;
 use crate::ipc::{
-    parse_backend_frame, BackendCommand, BackendFrame, HudEvent, HudState, LineFramer,
-    CHAT_EVENT_CHANNEL, QUEUE_EVENT_CHANNEL,
+    parse_backend_frame, BackendCommand, BackendFrame, HudEvent, HudState, LineFramer, SecretKey,
+    CHAT_EVENT_CHANNEL, KEYS_EVENT_CHANNEL, MEMORY_EVENT_CHANNEL, QUEUE_EVENT_CHANNEL,
+    SETTINGS_EVENT_CHANNEL,
 };
 
 /// Sidecar program name, without the target-triple suffix.
@@ -177,12 +178,18 @@ impl Inner {
         }
         eprintln!("[thera-backend] {line}");
         // The backend speaks JSON lines on stdout: HudEvents (frozen
-        // contract), (provisional) queue snapshots, and chat/audit records.
-        // Plain log lines go to the shell log only.
+        // contract), (provisional) queue snapshots, chat/audit records, the
+        // ticket-25 memory frame, the ticket-27 keys frame, and the
+        // ticket-26 settings frame. Plain log lines go to the shell log only.
         match parse_backend_frame(line) {
             Some(BackendFrame::Event(ev)) => hud::emit(&self.app, &ev),
             Some(BackendFrame::Queue(q)) => hud::emit_on(&self.app, QUEUE_EVENT_CHANNEL, &q),
             Some(BackendFrame::Chat(c)) => hud::emit_on(&self.app, CHAT_EVENT_CHANNEL, &c),
+            Some(BackendFrame::Memory(m)) => hud::emit_on(&self.app, MEMORY_EVENT_CHANNEL, &m),
+            Some(BackendFrame::Keys(k)) => hud::emit_on(&self.app, KEYS_EVENT_CHANNEL, &k),
+            Some(BackendFrame::Settings(s)) => {
+                hud::emit_on(&self.app, SETTINGS_EVENT_CHANNEL, &s)
+            }
             None => {}
         }
     }
@@ -525,6 +532,199 @@ pub fn hud_invoke(app: AppHandle, goal: String) -> Result<(), String> {
         }
         InvokeDecision::RejectNotRunning => {
             Err("Agent Backend is not running: goal not sent".into())
+        }
+    }
+}
+
+/// Tauri command: ask the Agent Backend to interrupt the running turn
+/// (console Alt+M / Stop). Same guard as [`hud_invoke`]: with no supervisor
+/// or a dead sidecar the request is an honest error, never a silent success.
+/// The backend's AbortToken owns the actual stop; the next frame is the
+/// source of truth for what happened.
+#[tauri::command]
+pub fn hud_interrupt(app: AppHandle) -> Result<(), String> {
+    let sup = app.try_state::<Supervisor>();
+    let decision = invoke_guard(sup.is_some(), sup.as_ref().is_some_and(|s| s.status().running));
+    match decision {
+        InvokeDecision::Send => {
+            sup.expect("Send implies a supervisor")
+                .send_command(&BackendCommand::Interrupt);
+            Ok(())
+        }
+        InvokeDecision::RejectNoSupervisor => {
+            Err("no Agent Backend supervisor: interrupt not sent".into())
+        }
+        InvokeDecision::RejectNotRunning => {
+            Err("Agent Backend is not running: interrupt not sent".into())
+        }
+    }
+}
+
+/// Tauri command: ask the Agent Backend for the Memory page's read-only
+/// episode page (ticket 25). Same guard as [`hud_invoke`]: with no supervisor
+/// or a dead sidecar the request is an honest error, never a silent success.
+/// The answer arrives as a `memory` frame on the `memory-event` channel; the
+/// HUD renders only what the backend actually stored.
+#[tauri::command]
+pub fn memory_episodes(app: AppHandle, limit: u32) -> Result<(), String> {
+    let sup = app.try_state::<Supervisor>();
+    let decision = invoke_guard(sup.is_some(), sup.as_ref().is_some_and(|s| s.status().running));
+    match decision {
+        InvokeDecision::Send => {
+            sup.expect("Send implies a supervisor")
+                .send_command(&BackendCommand::Episodes { limit });
+            Ok(())
+        }
+        InvokeDecision::RejectNoSupervisor => {
+            Err("no Agent Backend supervisor: memory query not sent".into())
+        }
+        InvokeDecision::RejectNotRunning => {
+            Err("Agent Backend is not running: memory query not sent".into())
+        }
+    }
+}
+
+/// Tauri command: ask the Agent Backend for the Settings page's keys status
+/// (ticket 27). Same guard as [`memory_episodes`]: with no supervisor or a
+/// dead sidecar the request is an honest error, never a silent success.
+/// The answer arrives as a `keys` frame on the `keys-event` channel — key
+/// material never does, only the backend's masked rendering.
+#[tauri::command]
+pub fn keys_status(app: AppHandle) -> Result<(), String> {
+    let sup = app.try_state::<Supervisor>();
+    let decision = invoke_guard(sup.is_some(), sup.as_ref().is_some_and(|s| s.status().running));
+    match decision {
+        InvokeDecision::Send => {
+            sup.expect("Send implies a supervisor")
+                .send_command(&BackendCommand::KeysStatus);
+            Ok(())
+        }
+        InvokeDecision::RejectNoSupervisor => {
+            Err("no Agent Backend supervisor: keys command not sent".into())
+        }
+        InvokeDecision::RejectNotRunning => {
+            Err("Agent Backend is not running: keys command not sent".into())
+        }
+    }
+}
+
+/// Tauri command: store one leg's key (ticket 27). The key is wrapped in a
+/// [`SecretKey`] at this boundary so every later log line (`{:?}` on a
+/// failed send) redacts it; it is never logged or echoed here. Same guard
+/// as [`memory_episodes`]; the answer arrives as a `keys` frame.
+#[tauri::command]
+pub fn keys_set(app: AppHandle, leg: String, key: String) -> Result<(), String> {
+    let sup = app.try_state::<Supervisor>();
+    let decision = invoke_guard(sup.is_some(), sup.as_ref().is_some_and(|s| s.status().running));
+    match decision {
+        InvokeDecision::Send => {
+            sup.expect("Send implies a supervisor")
+                .send_command(&BackendCommand::KeysSet {
+                    leg,
+                    key: SecretKey::new(key),
+                });
+            Ok(())
+        }
+        InvokeDecision::RejectNoSupervisor => {
+            Err("no Agent Backend supervisor: keys command not sent".into())
+        }
+        InvokeDecision::RejectNotRunning => {
+            Err("Agent Backend is not running: keys command not sent".into())
+        }
+    }
+}
+
+/// Tauri command: remove one leg's stored key (ticket 27), restoring that
+/// leg's environment fallback as authoritative. Same guard as
+/// [`memory_episodes`]; the refreshed status arrives as a `keys` frame.
+#[tauri::command]
+pub fn keys_remove(app: AppHandle, leg: String) -> Result<(), String> {
+    let sup = app.try_state::<Supervisor>();
+    let decision = invoke_guard(sup.is_some(), sup.as_ref().is_some_and(|s| s.status().running));
+    match decision {
+        InvokeDecision::Send => {
+            sup.expect("Send implies a supervisor")
+                .send_command(&BackendCommand::KeysRemove { leg });
+            Ok(())
+        }
+        InvokeDecision::RejectNoSupervisor => {
+            Err("no Agent Backend supervisor: keys command not sent".into())
+        }
+        InvokeDecision::RejectNotRunning => {
+            Err("Agent Backend is not running: keys command not sent".into())
+        }
+    }
+}
+
+/// Tauri command: probe one leg's resolved key (ticket 27). The backend
+/// runs the real request off the stdin loop and reports the labelled
+/// result in a `keys` frame. Same guard as [`memory_episodes`].
+#[tauri::command]
+pub fn keys_probe(app: AppHandle, leg: String) -> Result<(), String> {
+    let sup = app.try_state::<Supervisor>();
+    let decision = invoke_guard(sup.is_some(), sup.as_ref().is_some_and(|s| s.status().running));
+    match decision {
+        InvokeDecision::Send => {
+            sup.expect("Send implies a supervisor")
+                .send_command(&BackendCommand::KeysProbe { leg });
+            Ok(())
+        }
+        InvokeDecision::RejectNoSupervisor => {
+            Err("no Agent Backend supervisor: keys command not sent".into())
+        }
+        InvokeDecision::RejectNotRunning => {
+            Err("Agent Backend is not running: keys command not sent".into())
+        }
+    }
+}
+
+/// Tauri command: ask the Agent Backend for the Settings page's typed
+/// settings (ticket 26). Same guard as [`memory_episodes`]: with no
+/// supervisor or a dead sidecar the request is an honest error, never a
+/// silent success. The answer arrives as a `settings` frame on the
+/// `settings-event` channel with values, the boot snapshot, store status and
+/// real paths.
+#[tauri::command]
+pub fn settings_status(app: AppHandle) -> Result<(), String> {
+    let sup = app.try_state::<Supervisor>();
+    let decision = invoke_guard(sup.is_some(), sup.as_ref().is_some_and(|s| s.status().running));
+    match decision {
+        InvokeDecision::Send => {
+            sup.expect("Send implies a supervisor")
+                .send_command(&BackendCommand::SettingsStatus);
+            Ok(())
+        }
+        InvokeDecision::RejectNoSupervisor => {
+            Err("no Agent Backend supervisor: settings command not sent".into())
+        }
+        InvokeDecision::RejectNotRunning => {
+            Err("Agent Backend is not running: settings command not sent".into())
+        }
+    }
+}
+
+/// Tauri command: write one typed setting (ticket 26). The backend validates
+/// the field and value; a refusal keeps its reason in the refreshed frame.
+/// Same guard as [`memory_episodes`].
+#[tauri::command]
+pub fn settings_set(
+    app: AppHandle,
+    field: String,
+    value: serde_json::Value,
+) -> Result<(), String> {
+    let sup = app.try_state::<Supervisor>();
+    let decision = invoke_guard(sup.is_some(), sup.as_ref().is_some_and(|s| s.status().running));
+    match decision {
+        InvokeDecision::Send => {
+            sup.expect("Send implies a supervisor")
+                .send_command(&BackendCommand::SettingsSet { field, value });
+            Ok(())
+        }
+        InvokeDecision::RejectNoSupervisor => {
+            Err("no Agent Backend supervisor: settings command not sent".into())
+        }
+        InvokeDecision::RejectNotRunning => {
+            Err("Agent Backend is not running: settings command not sent".into())
         }
     }
 }

@@ -66,3 +66,27 @@ test('a typed goal is trimmed before it leaves the HUD', () => {
   assert.equal(normalizeGoal('  open Spotify after this  '), 'open Spotify after this');
   assert.equal(normalizeGoal('buy milk'), 'buy milk');
 });
+
+// The composer's primary action and hints follow the run (approved v3): the
+// same control must not say Send while it queues.
+import { composerMode } from '../src/hud/input.js';
+
+test('a running turn offers Queue and the queue hint', () => {
+  assert.deepEqual(composerMode(true), {
+    label: 'Queue',
+    placeholder: 'Queue a goal for after this turn…',
+    enterHint: 'to queue',
+    queueNote: 'runs after this turn',
+    interruptHint: true,
+  });
+});
+
+test('an idle turn offers Send and no interrupt hint', () => {
+  assert.deepEqual(composerMode(false), {
+    label: 'Send',
+    placeholder: 'Type a goal…',
+    enterHint: 'to send',
+    queueNote: 'runs next',
+    interruptHint: false,
+  });
+});

@@ -17,7 +17,7 @@ it (this is the same stdin/stdout surface the shell already speaks):
 The machine seams (provider HTTP, controller runner, profile scan, X11, warm)
 are the real defaults here — this file injects nothing. The classifier-leg
 boot note (live TypeSafe key / Groq fallback / no-key degraded floor) comes
-from `boot` itself (ticket 23); a missing ``NEBIUS_API_KEY`` makes plans fail
+from `boot` itself (ticket 23); a missing ``GROQ_API_KEY`` makes plans fail
 honestly per turn. Voice capture (ticket 19) starts only behind the
 ``voice_capture`` settings flag with the ``[audio]`` extra importable; any of
 its failures degrade with one honest stderr line and the typed path stays
@@ -29,9 +29,12 @@ Run:  python3 backend/scripts/thera_backend.py [--settings PATH] [--goal TEXT]
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 from typing import TextIO
+
+from dotenv import load_dotenv
 
 _REPO_BACKEND = Path(__file__).resolve().parents[1]
 if str(_REPO_BACKEND) not in sys.path:
@@ -90,6 +93,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
+    # Explicit exports win; dotenv syntax is parsed, never executed or expanded.
+    env_path = Path(os.environ.get("THERA_ENV_PATH") or _REPO_BACKEND.parent / ".env")
+    try:
+        load_dotenv(env_path, override=False, interpolate=False)
+    except (OSError, UnicodeError) as exc:
+        _stderr(f"environment file unavailable ({type(exc).__name__}); using exports and stored keys")
     composed = boot(settings_path=args.settings)
 
     # Honest boot notes (no fabricated health): the classifier-leg note
@@ -97,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     # itself, which knows which leg it selected (ticket 23).
     if not composed.planner.api_key:
         _stderr(
-            "tier-1: no NEBIUS_API_KEY; typed goals fail honestly per turn "
+            "tier-1: no GROQ_API_KEY; typed goals fail honestly per turn "
             "(STOPPED + verdict record), never fabricated plans"
         )
     _stderr(

@@ -184,6 +184,26 @@ def test_from_env_nebius_only_still_gets_the_honest_stub(monkeypatch):
     assert stt.provider_name == "parakeet-stub"
 
 
+def test_from_env_explicit_key_overrides_the_environment(monkeypatch):
+    """Ticket 27: a resolved key value (including "") overrides the env.
+
+    `None` keeps the today-shape env selection; the resolved value from the
+    BYOK key store is passed straight through by boot.
+    """
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "env-key")
+    monkeypatch.delenv("NEBIUS_API_KEY", raising=False)
+
+    from thera.audio.stt import DeepgramStreamingTransport
+
+    stt = StreamingSTT.from_env(api_key="stored-key")
+    assert stt.provider_name == "deepgram-streaming"
+    assert isinstance(stt.config, DeepgramConfig)
+    assert stt.config.api_key == "stored-key"
+
+    pinned_off = StreamingSTT.from_env(api_key="")
+    assert pinned_off.provider_name == "parakeet-stub"
+
+
 def test_config_defaults_come_from_env_deepgram(monkeypatch):
     monkeypatch.delenv("DEEPGRAM_STT_URL", raising=False)
     monkeypatch.delenv("DEEPGRAM_STT_MODEL", raising=False)

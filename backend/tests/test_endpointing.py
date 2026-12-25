@@ -780,3 +780,58 @@ def test_pipeline_rejects_a_malformed_endpointing_controller() -> None:
             executor=Executor(Recorder()),
             endpointing=object(),  # type: ignore[arg-type]
         )
+
+
+# --------------------------------------------------------------------------
+# Ticket 27: reconfigure — swap the accelerator for the NEXT partial
+# --------------------------------------------------------------------------
+
+
+def test_reconfigure_swaps_the_accelerator_for_the_next_partial() -> None:
+    """The swapped-in classifier answers the next partial; the swapped-out one
+    sees nothing. Silence and terminal state are untouched."""
+    old = StubClassifier(False)
+    controller = EndpointingController(old)
+    replacement = StubClassifier(True)
+
+    controller.reconfigure(replacement)
+
+    assert controller.observe_partial("open the browser") is True
+    assert old.calls == [], "the swapped-out classifier must see nothing"
+    assert replacement.calls == ["open the browser"]
+
+
+def test_reconfigure_never_re_decides_a_committed_turn() -> None:
+    """A key change between turns must not reopen an endpoint that fired: the
+    committed decision stands and no further partial is offered."""
+    clock = FakeClock()
+    controller = EndpointingController(StubClassifier(True), clock=clock)
+    controller.reset()
+    controller.observe_partial("done")
+    # Reach the hard floor with silence frames.
+    decision = controller.feed_chunk(SpeechChunk(speech=False, duration_s=DEFAULT_VAD_FLOOR_S))
+    assert decision.fired is True
+    assert controller.fired == decision
+
+    replacement = StubClassifier(True)
+    controller.reconfigure(replacement)
+
+    assert controller.fired == decision
+    assert controller.observe_partial("late partial") is None
+    assert replacement.calls == []
+
+
+def test_reconfigure_validates_the_classifier_shape_like_the_constructor() -> None:
+    from typing import cast
+
+    from thera.audio.endpointing import CompletenessClassifier
+
+    old = StubClassifier(False)
+    controller = EndpointingController(old)
+
+    with pytest.raises(ValueError):
+        controller.reconfigure(cast(CompletenessClassifier, object()))
+
+    # A wrong shape swapped nothing: the original classifier still answers.
+    assert controller.observe_partial("still here") is False
+    assert old.calls == ["still here"]
