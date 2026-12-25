@@ -119,6 +119,20 @@ def test_keys_are_private_and_the_environment_wins(tmp_path: Path) -> None:
     assert KEY not in path.read_text()
 
 
+def test_a_planner_key_belongs_to_the_server_it_was_entered_for(tmp_path: Path) -> None:
+    path, groq = tmp_path / "keys.json", "https://api.groq.com/openai/v1"
+    chosen = [groq]
+    store = KeyStore(path, {}, lambda: chosen[0])
+    exported = KeyStore(path, {"GROQ_API_KEY": "exported"}, lambda: chosen[0])
+    store.set("planner", KEY)
+    for other in ("https://elsewhere.example/v1", "http://api.groq.com/openai/v1"):
+        chosen[0] = other
+        assert (store.get("planner"), store.source("planner")) == ("", "none")
+        assert (exported.get("planner"), exported.source("planner")) == ("", "none")
+    chosen[0] = groq
+    assert KeyStore(path, {}, lambda: groq).get("planner") == KEY
+
+
 def test_the_speech_key_from_before_1_0_still_counts(tmp_path: Path) -> None:
     (tmp_path / "keys.json").write_text('{"stt": "old"}')
     assert KeyStore(tmp_path / "keys.json", {}).get("speech") == "old"

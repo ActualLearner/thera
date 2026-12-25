@@ -115,6 +115,21 @@ async def test_from_a_key_to_a_finished_goal(backend: Backend, server: PretendSe
     assert KEY not in said
 
 
+async def test_a_groq_key_stays_with_groq(tmp_path: Path, server: PretendServer) -> None:
+    (tmp_path / "thera").mkdir()
+    (tmp_path / "thera/keys.json").write_text(json.dumps({"planner": KEY}))
+    backend = Backend(tmp_path)
+    await backend.start()
+    backend.send("change_setting", name="planner_url", value=await server.start())
+    status = await backend.until(
+        "status", lambda s: s["providers"]["planner"]["state"] == "working"
+    )
+    assert status["providers"]["planner"]["source"] == "none"
+    assert server.seen
+    assert KEY not in "".join(server.seen)
+    assert await backend.stop() == 0
+
+
 async def test_a_question_waits_for_its_answer(backend: Backend, server: PretendServer) -> None:
     backend.send("change_setting", name="planner_url", value=await server.start())
     step = {"action": "open_url", "target": "https://unknown.example"}

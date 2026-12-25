@@ -7,9 +7,10 @@ old or the new version, never half of one.
 import json
 import logging
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 import msgspec
 
@@ -17,6 +18,8 @@ log = logging.getLogger(__name__)
 
 Provider = Literal["planner", "speech"]
 KeySource = Literal["environment", "file", "none"]
+
+GROQ_URL = "https://api.groq.com/openai/v1"
 
 #: An exported variable wins over a stored key.
 KEY_VARIABLES: dict[Provider, str] = {"planner": "GROQ_API_KEY", "speech": "DEEPGRAM_API_KEY"}
@@ -33,7 +36,7 @@ class Settings(msgspec.Struct, frozen=True, kw_only=True):
     voice: bool = True
     #: Let the planner see window titles, not only which apps are open.
     share_titles: bool = True
-    planner_url: str = "https://api.groq.com/openai/v1"
+    planner_url: str = GROQ_URL
     planner_model: str = "openai/gpt-oss-20b"
     deepgram_model: str = "nova-3"
     whisper_model: str = "whisper-large-v3-turbo"
@@ -82,25 +85,36 @@ class SettingsStore:
 
 
 class KeyStore:
-    """API keys: from the environment, or from a file only the user can read."""
+    """API keys: from the environment, or from a file only the user can read.
 
-    def __init__(self, path: Path, environment: Mapping[str, str] = os.environ) -> None:
+    A planner key belongs to the server it was entered for. While another server is chosen it
+    counts as missing, so that no server gets to see a key of somebody else's.
+    """
+
+    def __init__(
+        self,
+        path: Path,
+        environment: Mapping[str, str] = os.environ,
+        planner_url: Callable[[], str] = lambda: GROQ_URL,
+    ) -> None:
         self._path = path
         self._environment = environment
+        self._planner_url = planner_url
         stored = read_json(path)
-        # Before 1.0 the speech key was stored as "stt".
+        # Before 1.0 the speech key was stored as "stt", and planner keys were for Groq.
         self._stored: dict[str, str] = {
             "planner": str(stored.get("planner") or ""),
+            "planner_server": str(stored.get("planner_server") or _server(GROQ_URL)),
             "speech": str(stored.get("speech") or stored.get("stt") or ""),
         }
 
     def get(self, provider: Provider) -> str:
-        return self._exported(provider) or self._stored[provider]
+        return self._exported(provider) or self._saved(provider)
 
     def source(self, provider: Provider) -> KeySource:
         if self._exported(provider):
             return "environment"
-        return "file" if self._stored[provider] else "none"
+        return "file" if self._saved(provider) else "none"
 
     def set(self, provider: Provider, key: str) -> None:
         """Store a key, or remove it with an empty one."""
@@ -108,10 +122,25 @@ class KeyStore:
         if any(not c.isprintable() or c.isspace() for c in key):
             raise ValueError("A key has no spaces or line breaks in it.")
         self._stored[provider] = key
+        if provider == "planner":
+            self._stored["planner_server"] = _server(self._planner_url())
         write_json(self._path, {k: v for k, v in self._stored.items() if v}, 0o600)
 
+    def _saved(self, provider: Provider) -> str:
+        if provider == "planner" and self._stored["planner_server"] != _server(self._planner_url()):
+            return ""
+        return self._stored[provider]
+
     def _exported(self, provider: Provider) -> str:
+        if provider == "planner" and _server(self._planner_url()) != _server(GROQ_URL):
+            return ""  # the variable is called GROQ_API_KEY
         return self._environment.get(KEY_VARIABLES[provider], "").strip()
+
+
+def _server(url: str) -> str:
+    """The part of an address that says who gets the request, and whether it is encrypted."""
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}".casefold()
 
 
 def read_json(path: Path) -> dict[str, Any]:
