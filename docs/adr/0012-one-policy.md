@@ -16,6 +16,8 @@ anything into an open terminal and press Enter.
   the window in front. The model has no say and is not told.
 - What a question shows is written by our code from the move, in full. The model's reply is shown
   as the model's.
+- Keys that open a launcher, an address bar, a console or a command palette count like a
+  terminal: text after them needs a yes until the goal ends, also in the second plan.
 - All questions of a plan come before its first move. During the run, a question comes back only
   if the window in front is not the one that was foreseen.
 - Lists name what is allowed: commands and their options, keys, system shortcuts, well-known
@@ -27,5 +29,7 @@ anything into an open terminal and press Enter.
 - Some harmless goals need a yes, such as a site that was not named. That is the intended side to
   be wrong on.
 - A new action needs a rule, a label and tests in `test_policy.py` before it can do anything.
+- An app with a command line of its own that is already open, or opens with a key we do not
+  know, is not recognised. Enter still needs a yes there, unless the goal says to send.
 - The policy limits what a plan can do. It does not protect against other programs on the same
   desktop, which on X11 can read and send keys themselves.

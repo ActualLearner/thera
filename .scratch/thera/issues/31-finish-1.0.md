@@ -54,6 +54,7 @@ speak the same protocol; `main` keeps working until 36 brings them over together
 | 33 | #23, with the shell | The built app from a typed goal to a changed desktop; screenshots |
 | 34 | #24 | The `.deb` in clean Ubuntu 24.04 and Debian 13 containers, the AppImage, real speech |
 | 35 | #25 | Links and quoted messages checked against the code |
+| | #26: five gaps from a last review: whose server gets a key, launchers and address bars, Space after Tab, addresses from titles, focus | New tests, and 200 tries on KWin |
 
 The shell moved from 34 to 33, because the new window could not start without it.
 

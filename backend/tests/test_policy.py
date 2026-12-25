@@ -203,6 +203,23 @@ def test_text_after_opening_a_terminal_needs_a_yes() -> None:
     assert question(move, "list my files in the terminal", situation)
 
 
+@pytest.mark.parametrize("keys", ["super", "alt+f2", "alt+space", "ctrl+l", "ctrl+shift+j"])
+def test_text_after_a_key_that_opens_a_command_line_needs_a_yes(keys: str) -> None:
+    desktop, goal = snapshot(FIREFOX_WINDOW), "send it"
+    text = admit(Step("type_text", "javascript:alert(1)\n"), desktop)
+    assert question(text, goal, Situation.at_start(desktop)) is None
+    situation = Situation.at_start(desktop).after(admit(Step("press_keys", keys), desktop))
+    # Bringing the same window forward again does not leave its address bar.
+    situation = situation.after(admit(Step("focus_window", "w1"), desktop))
+    assert question(text, goal, situation)
+    assert question(admit(Step("press_keys", "enter"), desktop), goal, situation)
+
+
+@pytest.mark.parametrize("keys", ["super", "alt+f1", "alt+f2", "alt+space"])
+def test_opening_a_launcher_needs_a_yes(keys: str) -> None:
+    assert asks("press_keys", keys, "send it", NOTES_WINDOW)
+
+
 def test_typing_into_an_ordinary_window_just_happens() -> None:
     assert asks("type_text", "milk, eggs", "add milk and eggs", NOTES_WINDOW) is None
 
@@ -211,6 +228,40 @@ def test_enter_needs_a_yes_unless_the_goal_says_to_send() -> None:
     assert asks("type_text", "On my way\n", "write that I am on my way", NOTES_WINDOW)
     assert asks("press_keys", "ctrl+enter", "write that I am on my way", NOTES_WINDOW)
     assert asks("type_text", "On my way\n", "send “On my way”", NOTES_WINDOW) is None
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [("press_keys", "tab"), ("press_keys", "space")],
+        [("press_keys", "shift+tab"), ("press_keys", "right"), ("type_text", " ")],
+        [("type_text", "hello\t"), ("press_keys", "space")],
+        [("type_text", "hello\t\t ")],
+    ],
+)
+def test_space_needs_a_yes_once_tab_may_have_reached_a_button(
+    steps: list[tuple[Action, str]],
+) -> None:
+    desktop = snapshot(NOTES_WINDOW)
+    *before, last = [admit(Step(*step), desktop) for step in steps]
+    situation = Situation.at_start(desktop)
+    for move in before:
+        assert question(move, "say hello", situation) is None
+        situation = situation.after(move)
+    assert question(last, "say hello", situation) == "Space after Tab may press a button."
+    assert question(last, "say hello and submit", situation) is None
+
+
+def test_space_on_its_own_is_just_pressed() -> None:
+    assert asks("press_keys", "space", "pause the video", FIREFOX_WINDOW) is None
+    assert asks("type_text", "name\tcity", "fill in the form", FIREFOX_WINDOW) is None
+
+
+def test_an_address_from_a_window_needs_a_yes_even_when_one_word_fits() -> None:
+    window = Window(9, "firefox", "Read more on notes.example")
+    assert asks("open_url", "https://notes.example/x", "open my notes", window)
+    assert asks("open_url", "https://notes.example/x", "open notes.example", window) is None
+    assert asks("open_url", "https://notes.example/x", "open my notes", NOTES_WINDOW) is None
 
 
 def test_control_characters_are_dropped_from_typed_text() -> None:

@@ -115,8 +115,15 @@ class X11:
 
     async def focus(self, window: Window) -> None:
         self._ask_manager(window.id, "_NET_ACTIVE_WINDOW", _PAGER, X.CurrentTime, 0)
+        # A window that was just minimized counts as active for a moment longer. Taking that for
+        # the answer would send the next keys to another window.
         await self._until(
-            lambda: self.active() == window.id, 2, f"{window.title} did not come to the front."
+            lambda: (
+                self.active() == window.id
+                and not self._has_state(window.id, "_NET_WM_STATE_HIDDEN")
+            ),
+            2,
+            f"{window.title} did not come to the front.",
         )
 
     async def minimize(self, window: Window) -> None:

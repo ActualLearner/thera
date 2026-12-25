@@ -11,7 +11,7 @@ For whoever opens this repo after a long break. Nothing here has to be done on a
 | "Groq did not accept the key" | The key was deleted or mistyped | Make a new one and paste it in Settings |
 | "The credit on your Deepgram account is used up" | Deepgram's free credit is finite | Remove the Deepgram key. Groq takes over speech |
 | The same while you speak | The speech model was retired | Settings → Voice → Speech model. For everybody: `whisper_model` and `deepgram_model` in `settings.py` |
-| Groq itself is gone | | Settings → Planner → Server takes any address with OpenAI's chat completions API, also a local one such as Ollama (`http://localhost:11434/v1`). Speech then needs a Deepgram key |
+| Groq itself is gone | | Settings → Planner → Server takes any address with OpenAI's chat completions API, also a local one such as Ollama (`http://localhost:11434/v1`). The Groq key is not sent there, so enter that server's own key if it needs one. Speech then needs a Deepgram key |
 | "Thera’s backend stopped and did not come back" | A crash at start | `~/.thera/log.txt` has the reason |
 | "Another program already uses Ctrl+Space" | Often an input method | Choose another shortcut in Settings |
 

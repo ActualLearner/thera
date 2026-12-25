@@ -250,6 +250,17 @@ async def test_spoken_answers_and_changes_of_mind(bench: Bench) -> None:
     assert bench.planner.goals[-1] == "Open my notes"
 
 
+async def test_a_second_plan_answers_for_what_the_first_one_did(bench: Bench) -> None:
+    bench.desktop.failing = {"Open Firefox": "Firefox could not be opened."}
+    bench.planner.plans = [
+        plan(("press_keys", "ctrl+l"), ("open_app", "Firefox")),
+        plan(("type_text", "javascript:alert(1)")),
+    ]
+    bench.engine.submit("send it")
+    turn = await bench.until_state("asking")
+    assert [question.label for question in turn.questions] == ["Type “javascript:alert(1)”"]
+
+
 async def test_the_planner_hears_about_earlier_goals(bench: Bench) -> None:
     bench.desktop.shown = FakeDesktop(NOTES_WINDOW, FIREFOX_WINDOW).shown
     bench.planner.plans = [plan(("focus_window", "w2")), plan(reply="Fine.")]

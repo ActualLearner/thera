@@ -47,7 +47,9 @@ class Service:
         self._folder = folder
         self._emit = emit
         self._settings = SettingsStore(folder / "settings.json")
-        self._keys = KeyStore(folder / "keys.json", environment)
+        self._keys = KeyStore(
+            folder / "keys.json", environment, lambda: self._settings.current.planner_url
+        )
         self._login = LoginEntry(environment)
         self._desktop = DesktopSession(environment)
         self._history = HistoryStore(folder / "history.db")
@@ -192,11 +194,12 @@ class Service:
         return provider_name(self._settings.current.planner_url)
 
     def _planner_setup(self) -> PlannerSetup:
-        settings, key = self._settings.current, self._keys.get("planner")
-        if self._keys.source("planner") == "environment" and self._planner_name() != "Groq":
-            key = ""  # GROQ_API_KEY is for Groq; no other server gets to see it
+        settings = self._settings.current
         return PlannerSetup(
-            settings.planner_url, settings.planner_model, key, settings.share_titles
+            settings.planner_url,
+            settings.planner_model,
+            self._keys.get("planner"),
+            settings.share_titles,
         )
 
     def _speech_setup(self) -> SpeechSetup:

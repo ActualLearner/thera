@@ -21,9 +21,9 @@ the rest out.
 
 ## What it asks about first
 
-Text and keys that go to a terminal, sites you did not name, pressing Enter or closing a window
-when you did not say so, the Delete key, and system shortcuts. Programs in your files and
-commands outside the short list are refused.
+Text and keys that go to a terminal, text for a launcher or an address bar, sites you did not
+name, pressing Enter or closing a window when you did not say so, the Delete key, and system
+shortcuts. Programs in your files and commands outside the short list are refused.
 
 The rules are code in [`policy.py`](backend/thera/policy.py), and the model cannot change them.
 
