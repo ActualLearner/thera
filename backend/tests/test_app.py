@@ -141,22 +141,29 @@ async def test_from_a_typed_goal_to_the_tray(
     await asyncio.wait_for(process.wait(), 10)
 
 
+#: A process can end before its files in /proc are opened, or between opening and reading them.
+GONE = (FileNotFoundError, ProcessLookupError)
+
+
 def descendants(pid: int) -> list[tuple[int, int]]:
     """Every process below this one, each with its parent."""
     found = []
-    for task in Path(f"/proc/{pid}/task").iterdir():
-        for child in map(int, (task / "children").read_text().split()):
-            found += [(child, pid), *descendants(child)]
+    with suppress(*GONE):
+        for task in Path(f"/proc/{pid}/task").iterdir():
+            for child in map(int, (task / "children").read_text().split()):
+                found += [(child, pid), *descendants(child)]
     return found
 
 
 def is_backend(pid: int) -> bool:
-    command = Path(f"/proc/{pid}/cmdline").read_bytes()
-    return re.search(rb"thera-backend|-m\0thera", command) is not None
+    with suppress(*GONE):
+        command = Path(f"/proc/{pid}/cmdline").read_bytes()
+        return re.search(rb"thera-backend|-m\0thera", command) is not None
+    return False
 
 
 def is_alive(pid: int) -> bool:
     try:
         return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] != "Z"
-    except FileNotFoundError:
+    except GONE:
         return False
