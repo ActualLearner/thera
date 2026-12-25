@@ -9,7 +9,7 @@
 # To see the window's states without a backend: npm run dev, then localhost:5173/?scene=asking
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-export PATH="$HOME/.cargo/bin:$PATH" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 
 environment=()
 [ -f .env ] && environment=(--env-file "$PWD/.env")

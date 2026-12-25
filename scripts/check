@@ -16,7 +16,7 @@
 # shellcheck disable=SC2329 # the checks are called by name, through run
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
-export PATH="$HOME/.cargo/bin:$PATH"
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" # Rust links are heavy; a small laptop survives two
 
 # Tests never see the user's display, keys or data.

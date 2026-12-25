@@ -3,7 +3,7 @@
 # once the caches are warm. Installs nothing outside this checkout and the usual tool caches.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-export PATH="$HOME/.cargo/bin:$PATH" # an older cargo may sit earlier on PATH
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH" # an older cargo may sit earlier on PATH
 
 fail() { echo "RESULT: FAIL ($1)"; exit 1; }
 

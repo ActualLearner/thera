@@ -3,7 +3,7 @@
 # imports but leaves unused ones: the next edit may be about to use them.
 file=$(jq -r '.tool_input.file_path // empty')
 root=$(git -C "$(dirname "$file")" rev-parse --show-toplevel 2>/dev/null) || exit 0
-export PATH="$HOME/.cargo/bin:$PATH"
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 case "$file" in
   *.py)
     ruff="$root/backend/.venv/bin/ruff"
