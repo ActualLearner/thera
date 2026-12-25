@@ -32,7 +32,7 @@ import threading
 import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Callable, ClassVar, Protocol, assert_never, final
+from typing import Callable, ClassVar, Protocol, assert_never, final
 
 logger = logging.getLogger(__name__)
 

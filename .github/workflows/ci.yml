@@ -1,57 +1,54 @@
 name: CI
 
 on:
+  pull_request: {}
   push:
     branches: [main]
-  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  backend:
-    runs-on: ubuntu-latest
+  check:
+    # The only required status check. Keep the name.
+    name: CI
+    # Pinned, and the oldest system the release build supports.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: "4"
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      # libportaudio2 backs the [audio] extra's sounddevice import test; the
-      # extra itself must be installed so the 3 audio-extra-conditional tests
-      # actually EXECUTE here rather than skip.
-      - run: sudo apt-get update && sudo apt-get install -y libportaudio2
-      - run: pip install -e '.[dev,audio]'
-        working-directory: backend
-      - name: pytest
-        run: python -m pytest -q
-        working-directory: backend
-      - name: mypy (B1 gate, ADR-0008)
-        run: python -m mypy
-        working-directory: backend
 
-  desktop:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          # Glob patterns in `node --test` require Node 21+; the test script passes one.
-          node-version: "22"
-      - run: npm test
-
-  rust:
-    # H-C: `src-tauri` had no CI presence — its CHECK/test gate lived only in
-    # ticket docs. cargo check + cargo test run here; fmt/clippy are NOT part
-    # of this gate (house style keeps lint gates out of this repo's Rust seam).
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install Tauri system dependencies
+      - name: System packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev librsvg2-dev pkg-config
-      - name: cargo check (all targets)
-        run: cargo check --all-targets
-        working-directory: src-tauri
-      - name: cargo test
-        run: cargo test
-        working-directory: src-tauri
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libportaudio2 xvfb openbox xterm x11-utils dbus
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.9.18"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.rustup/toolchains
+            ~/.cargo/registry
+            src-tauri/target
+          key: rust-${{ hashFiles('rust-toolchain.toml', 'src-tauri/Cargo.lock') }}
+
+      - run: scripts/setup
+      - run: scripts/check

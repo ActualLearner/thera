@@ -36,7 +36,6 @@ from thera.grounding.atspi import (
 )
 from thera.grounding.cdp import CdpClient, CdpError
 from thera.grounding.ewmh import (
-    FrameGeometry,
     WmctrlClient,
     WmctrlError,
     frame_button_point,

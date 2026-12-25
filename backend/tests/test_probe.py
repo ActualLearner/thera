@@ -8,7 +8,6 @@ with no browser, no a11y bus, and no GPU.
 
 from __future__ import annotations
 
-import pytest
 from typing import Any
 
 from thera.memory.probe import (

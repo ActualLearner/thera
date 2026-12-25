@@ -43,7 +43,7 @@ import json
 import threading
 import time
 from dataclasses import dataclass, replace
-from typing import Callable, assert_never, final
+from typing import Callable, assert_never
 
 from thera.keys import KeyLeg
 

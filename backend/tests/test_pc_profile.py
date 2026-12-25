@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 
-import pytest
 
 from thera.memory.pc_profile import (
     DesktopApp,

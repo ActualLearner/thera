@@ -213,7 +213,10 @@ mod tests {
             HEIGHT_CLOSED,
         );
         assert_eq!(position.x, (1920 - WIDTH as i32) / 2);
-        assert_eq!(position.y, 1080 - HEIGHT_CLOSED as i32 - BOTTOM_MARGIN as i32);
+        assert_eq!(
+            position.y,
+            1080 - HEIGHT_CLOSED as i32 - BOTTOM_MARGIN as i32
+        );
     }
 
     #[test]
@@ -240,6 +243,9 @@ mod tests {
             HEIGHT_CLOSED,
         );
         assert_eq!(position.x, -1920 + (1920 - WIDTH as i32) / 2);
-        assert_eq!(position.y, -200 + 1080 - HEIGHT_CLOSED as i32 - BOTTOM_MARGIN as i32);
+        assert_eq!(
+            position.y,
+            -200 + 1080 - HEIGHT_CLOSED as i32 - BOTTOM_MARGIN as i32
+        );
     }
 }

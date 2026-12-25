@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Run a command on a throwaway desktop with its own X display, window manager, D-Bus
+# session, HOME and runtime folder. Nothing it does reaches the real screen, keyboard,
+# microphone, keyring or ~/.thera.
+#
+#   scripts/virtual-desktop <command> [args...]
+#
+#   VIRTUAL_SCREEN=1280x860   screen size
+#   VIRTUAL_HOME=<dir>        keep HOME after the run instead of a deleted temporary one
+set -uo pipefail
+[ $# -gt 0 ] || { sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2; }
+
+tmp=$(mktemp -d)
+mkdir -p "$tmp/run" "${VIRTUAL_HOME:=$tmp/home}"
+chmod 700 "$tmp/run"
+
+# Tools keep their caches; everything else sees an empty home.
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+export UV_CACHE_DIR="${UV_CACHE_DIR:-$HOME/.cache/uv}"
+export HOME="$VIRTUAL_HOME" XDG_RUNTIME_DIR="$tmp/run" XDG_SESSION_TYPE=x11
+export PULSE_SERVER="unix:$tmp/no-sound" THERA_AUDIO_COMMAND="${THERA_AUDIO_COMMAND:-false}"
+unset WAYLAND_DISPLAY DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS SESSION_MANAGER \
+  XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME KDE_FULL_SESSION THERA_HOME
+
+exec 3>"$tmp/display"
+Xvfb -displayfd 3 -screen 0 "${VIRTUAL_SCREEN:-1280x860}x24" -nolisten tcp >"$tmp/xvfb.log" 2>&1 &
+xvfb=$!
+exec 3>&-
+trap 'kill "$xvfb" 2>/dev/null; wait "$xvfb" 2>/dev/null; rm -rf "$tmp"' EXIT
+for _ in $(seq 100); do [ -s "$tmp/display" ] && break; sleep 0.05; done
+[ -s "$tmp/display" ] || { cat "$tmp/xvfb.log" >&2; exit 1; }
+DISPLAY=":$(tr -d '[:space:]' <"$tmp/display")"
+export DISPLAY
+
+# shellcheck disable=SC2016 # expands inside the D-Bus session, not here
+dbus-run-session --config-file=/usr/share/dbus-1/session.conf -- bash -c '
+  if command -v openbox >/dev/null; then openbox & else kwin_x11 & fi >"$0/wm.log" 2>&1
+  wm=$!
+  for _ in $(seq 100); do
+    xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q "window id" && break
+    sleep 0.1
+  done
+  "$@"
+  status=$?
+  kill "$wm" 2>/dev/null
+  exit "$status"
+' "$tmp" "$@" 2> >(grep -v "^dbus-daemon\[" >&2)

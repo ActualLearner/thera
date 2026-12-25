@@ -187,9 +187,7 @@ impl Inner {
             Some(BackendFrame::Chat(c)) => hud::emit_on(&self.app, CHAT_EVENT_CHANNEL, &c),
             Some(BackendFrame::Memory(m)) => hud::emit_on(&self.app, MEMORY_EVENT_CHANNEL, &m),
             Some(BackendFrame::Keys(k)) => hud::emit_on(&self.app, KEYS_EVENT_CHANNEL, &k),
-            Some(BackendFrame::Settings(s)) => {
-                hud::emit_on(&self.app, SETTINGS_EVENT_CHANNEL, &s)
-            }
+            Some(BackendFrame::Settings(s)) => hud::emit_on(&self.app, SETTINGS_EVENT_CHANNEL, &s),
             None => {}
         }
     }
@@ -348,7 +346,9 @@ impl Inner {
                 hud::emit(
                     &self.app,
                     &HudEvent {
-                        detail: Some("Agent Backend keeps crashing — giving up. Check logs.".into()),
+                        detail: Some(
+                            "Agent Backend keeps crashing — giving up. Check logs.".into(),
+                        ),
                         ..HudEvent::state_only(HudState::Stopped)
                     },
                 );
@@ -394,10 +394,7 @@ pub(crate) enum DeathPlan {
     /// Respawn after `backoff`; `failures` is the post-death consecutive
     /// count (reset to 1 if the previous run was healthy) so the caller
     /// persists exactly what the decision implies.
-    Restart {
-        failures: u32,
-        backoff: Duration,
-    },
+    Restart { failures: u32, backoff: Duration },
 }
 
 /// What to do with one Termination/style report from the sidecar.
@@ -520,7 +517,10 @@ pub fn cancel_goal(app: AppHandle, goal_id: String) {
 #[tauri::command]
 pub fn hud_invoke(app: AppHandle, goal: String) -> Result<(), String> {
     let sup = app.try_state::<Supervisor>();
-    let decision = invoke_guard(sup.is_some(), sup.as_ref().is_some_and(|s| s.status().running));
+    let decision = invoke_guard(
+        sup.is_some(),
+        sup.as_ref().is_some_and(|s| s.status().running),
+    );
     match decision {
         InvokeDecision::Send => {
             sup.expect("Send implies a supervisor")
@@ -544,7 +544,10 @@ pub fn hud_invoke(app: AppHandle, goal: String) -> Result<(), String> {
 #[tauri::command]
 pub fn hud_interrupt(app: AppHandle) -> Result<(), String> {
     let sup = app.try_state::<Supervisor>();
-    let decision = invoke_guard(sup.is_some(), sup.as_ref().is_some_and(|s| s.status().running));
+    let decision = invoke_guard(
+        sup.is_some(),
+        sup.as_ref().is_some_and(|s| s.status().running),
+    );
     match decision {
         InvokeDecision::Send => {
             sup.expect("Send implies a supervisor")
@@ -568,7 +571,10 @@ pub fn hud_interrupt(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn memory_episodes(app: AppHandle, limit: u32) -> Result<(), String> {
     let sup = app.try_state::<Supervisor>();
-    let decision = invoke_guard(sup.is_some(), sup.as_ref().is_some_and(|s| s.status().running));
+    let decision = invoke_guard(
+        sup.is_some(),
+        sup.as_ref().is_some_and(|s| s.status().running),
+    );
     match decision {
         InvokeDecision::Send => {
             sup.expect("Send implies a supervisor")
@@ -592,7 +598,10 @@ pub fn memory_episodes(app: AppHandle, limit: u32) -> Result<(), String> {
 #[tauri::command]
 pub fn keys_status(app: AppHandle) -> Result<(), String> {
     let sup = app.try_state::<Supervisor>();
-    let decision = invoke_guard(sup.is_some(), sup.as_ref().is_some_and(|s| s.status().running));
+    let decision = invoke_guard(
+        sup.is_some(),
+        sup.as_ref().is_some_and(|s| s.status().running),
+    );
     match decision {
         InvokeDecision::Send => {
             sup.expect("Send implies a supervisor")
@@ -615,7 +624,10 @@ pub fn keys_status(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn keys_set(app: AppHandle, leg: String, key: String) -> Result<(), String> {
     let sup = app.try_state::<Supervisor>();
-    let decision = invoke_guard(sup.is_some(), sup.as_ref().is_some_and(|s| s.status().running));
+    let decision = invoke_guard(
+        sup.is_some(),
+        sup.as_ref().is_some_and(|s| s.status().running),
+    );
     match decision {
         InvokeDecision::Send => {
             sup.expect("Send implies a supervisor")
@@ -640,7 +652,10 @@ pub fn keys_set(app: AppHandle, leg: String, key: String) -> Result<(), String> 
 #[tauri::command]
 pub fn keys_remove(app: AppHandle, leg: String) -> Result<(), String> {
     let sup = app.try_state::<Supervisor>();
-    let decision = invoke_guard(sup.is_some(), sup.as_ref().is_some_and(|s| s.status().running));
+    let decision = invoke_guard(
+        sup.is_some(),
+        sup.as_ref().is_some_and(|s| s.status().running),
+    );
     match decision {
         InvokeDecision::Send => {
             sup.expect("Send implies a supervisor")
@@ -662,7 +677,10 @@ pub fn keys_remove(app: AppHandle, leg: String) -> Result<(), String> {
 #[tauri::command]
 pub fn keys_probe(app: AppHandle, leg: String) -> Result<(), String> {
     let sup = app.try_state::<Supervisor>();
-    let decision = invoke_guard(sup.is_some(), sup.as_ref().is_some_and(|s| s.status().running));
+    let decision = invoke_guard(
+        sup.is_some(),
+        sup.as_ref().is_some_and(|s| s.status().running),
+    );
     match decision {
         InvokeDecision::Send => {
             sup.expect("Send implies a supervisor")
@@ -687,7 +705,10 @@ pub fn keys_probe(app: AppHandle, leg: String) -> Result<(), String> {
 #[tauri::command]
 pub fn settings_status(app: AppHandle) -> Result<(), String> {
     let sup = app.try_state::<Supervisor>();
-    let decision = invoke_guard(sup.is_some(), sup.as_ref().is_some_and(|s| s.status().running));
+    let decision = invoke_guard(
+        sup.is_some(),
+        sup.as_ref().is_some_and(|s| s.status().running),
+    );
     match decision {
         InvokeDecision::Send => {
             sup.expect("Send implies a supervisor")
@@ -707,13 +728,12 @@ pub fn settings_status(app: AppHandle) -> Result<(), String> {
 /// the field and value; a refusal keeps its reason in the refreshed frame.
 /// Same guard as [`memory_episodes`].
 #[tauri::command]
-pub fn settings_set(
-    app: AppHandle,
-    field: String,
-    value: serde_json::Value,
-) -> Result<(), String> {
+pub fn settings_set(app: AppHandle, field: String, value: serde_json::Value) -> Result<(), String> {
     let sup = app.try_state::<Supervisor>();
-    let decision = invoke_guard(sup.is_some(), sup.as_ref().is_some_and(|s| s.status().running));
+    let decision = invoke_guard(
+        sup.is_some(),
+        sup.as_ref().is_some_and(|s| s.status().running),
+    );
     match decision {
         InvokeDecision::Send => {
             sup.expect("Send implies a supervisor")
@@ -829,7 +849,10 @@ mod tests {
         loop {
             plan = death_plan(Duration::ZERO, failures);
             match plan {
-                DeathPlan::Restart { failures: f, backoff } => {
+                DeathPlan::Restart {
+                    failures: f,
+                    backoff,
+                } => {
                     failures = f;
                     // Backoff strictly grows attempt over attempt until the
                     // give-up (documented doubling, starting at INITIAL).

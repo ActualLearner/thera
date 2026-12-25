@@ -9,7 +9,6 @@ from __future__ import annotations
 import pytest
 from typing import Any
 
-from thera.audio.stt import TranscriptEvent
 from thera.contracts import ActionSequence, HudEvent, HudState, Step
 from thera.execution.executor import Executor
 from thera.execution.pipeline import Pipeline, PipelineResult

@@ -23,12 +23,12 @@ wants both verdicts must make exactly one HTTP call.
 from __future__ import annotations
 
 import logging
-from typing import Any, cast
+from typing import Any
 
 import httpx
 import pytest
 
-from thera.classifier import GroqClassifierClient, JevClassifierClient
+from thera.classifier import GroqClassifierClient
 from thera.classifier.groq_client import (
     DEFAULT_GROQ_MODEL,
     DEFAULT_GROQ_URL,

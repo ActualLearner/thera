@@ -33,3 +33,10 @@ lto = true
 opt-level = "s"
 panic = "abort"
 strip = true
+
+# Debug info for our own code only: a full debug build of Tauri is several GB.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

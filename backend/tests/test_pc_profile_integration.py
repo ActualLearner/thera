@@ -5,7 +5,6 @@ Ties the three modules together the way boot does, entirely under ``tmp_path``.
 
 from __future__ import annotations
 
-import pytest
 
 from thera.memory.capabilities import CapabilityStore
 from thera.memory.pc_profile import build_pc_profile

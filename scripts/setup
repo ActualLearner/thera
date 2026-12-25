@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Make this checkout or worktree ready for scripts/check. Safe to re-run; a few seconds
+# once the caches are warm. Installs nothing outside this checkout and the usual tool caches.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+export PATH="$HOME/.cargo/bin:$PATH" # an older cargo may sit earlier on PATH
+
+fail() { echo "RESULT: FAIL ($1)"; exit 1; }
+
+command -v uv >/dev/null || fail "install uv: https://docs.astral.sh/uv/"
+command -v rustup >/dev/null || fail "install rustup: https://rustup.rs"
+command -v npm >/dev/null || fail "install Node 22 or newer"
+[ "$(node -p 'process.versions.node.split(".")[0]')" -ge 22 ] || fail "Node 22 or newer is needed"
+
+packages=()
+pkg-config --exists webkit2gtk-4.1 2>/dev/null || packages+=(libwebkit2gtk-4.1-dev)
+pkg-config --exists ayatana-appindicator3-0.1 2>/dev/null || packages+=(libayatana-appindicator3-dev)
+pkg-config --exists librsvg-2.0 2>/dev/null || packages+=(librsvg2-dev)
+command -v Xvfb >/dev/null || packages+=(xvfb)
+command -v xterm >/dev/null || packages+=(xterm)
+command -v openbox >/dev/null || command -v kwin_x11 >/dev/null || packages+=(openbox)
+[ ${#packages[@]} -eq 0 ] || fail "sudo apt-get install ${packages[*]}"
+
+uv sync --locked --quiet --project backend
+npm ci --prefer-offline --no-audit --no-fund --silent
+rustc --version >/dev/null # rustup installs the version in rust-toolchain.toml on first use
+
+echo "RESULT: PASS (ready; verify with scripts/check)"

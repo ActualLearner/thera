@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from thera.contracts import CapabilityProfile
 from thera.memory.capabilities import CapabilityStore, CapabilityService
 from thera.memory.probe import CapabilityProbe
 

@@ -1,18 +1,14 @@
-# deps / build
 node_modules/
-dist/
 target/
+dist/
+build/
 .venv/
 __pycache__/
-*.pyc
-# env / local
-.env
-.thera/
-*.db
-# tauri
-src-tauri/target/
-# os
-.DS_Store
-backend/.venv/
 .pytest_cache/
-backend/thera.egg-info/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.env
+.claude/worktrees/
+.claude/settings.local.json
+.DS_Store

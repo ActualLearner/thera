@@ -30,7 +30,6 @@ from thera.vision.gate import (
     Allowed,
     Blocked,
     ToolTier,
-    VisionGateDecision,
     decide_vision,
 )
 from thera.vision.notice import VisionNotice

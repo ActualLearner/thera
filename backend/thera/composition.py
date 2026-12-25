@@ -61,7 +61,6 @@ from thera.audio.capture import (
     FrameReader,
     MicAudioSource,
     MicCaptureDegraded,
-    MicCaptureService,
     MicCaptureStarted,
     SpeechFlags,
     start_mic_capture,
@@ -70,7 +69,6 @@ from thera.audio.endpointing import EndpointingController
 from thera.audio.stt import DEEPGRAM_CONSOLE_URL, DeepgramConfig, ParakeetConfig, StreamingSTT
 from thera.chatlog import AnyChatRecord, ChatLog, ChatRecord, chat_frame
 from thera.classifier.groq_client import (
-    ENV_API_KEY as GROQ_API_KEY_ENV,
     GroqClassifierClient,
 )
 from thera.classifier.jev_client import (

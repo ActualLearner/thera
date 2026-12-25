@@ -236,7 +236,7 @@ def test_pool_connect_failure_degrades_and_does_not_retry():
 
 
 def test_pool_reset_allows_a_new_connection():
-    first = FakeConnection()
+    FakeConnection()
     second = FakeConnection()
     opener = Opener(X11ConnectionError("gone"), second)
     pool = X11ConnectionPool(opener)

@@ -43,7 +43,6 @@ from thera.audio.endpointing import EndpointReason, EndpointingController
 from thera.composition import (
     Composition,
     InterruptRequested,
-    TypedGoalDropped,
     TypedGoalQueued,
     TypedGoalStarted,
     ProviderSeams,

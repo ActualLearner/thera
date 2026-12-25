@@ -89,7 +89,6 @@ class StubParakeetTransport:
             "STTTransport against the documented Parakeet API and pass it to "
             "StreamingSTT(transport=...). No audio was processed."
         )
-        yield  # pragma: no cover - makes this a generator for typing symmetry
 
 
 # ---------------------------------------------------------------------------
