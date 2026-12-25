@@ -1,21 +1,36 @@
 {
-  "name": "thera-hud",
-  "version": "0.1.0",
+  "name": "thera",
+  "version": "1.0.0",
   "private": true,
-  "description": "Thera Desktop Shell \u2014 tray + HUD frontend",
+  "description": "The window of Thera, a Linux desktop assistant",
   "type": "module",
-  "scripts": {
-    "test": "node --test \"test/**/*.test.mjs\"",
-    "serve": "node scripts/serve.mjs",
-    "tauri": "tauri"
+  "engines": {
+    "node": ">=22.12"
   },
-  "devDependencies": {
-    "@tauri-apps/cli": "^2.0.0"
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "test": "vitest run",
+    "tauri": "tauri",
+    "lint": "biome check --error-on-warnings ."
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.0.0"
+    "@fontsource/ibm-plex-mono": "5.3.2",
+    "@fontsource/ibm-plex-sans": "5.3.1",
+    "@tauri-apps/api": "2.13.0",
+    "lucide-preact": "1.96.0",
+    "preact": "11.3.0"
   },
-  "engines": {
-    "node": ">=22"
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "@tauri-apps/cli": "2.13.1",
+    "@testing-library/preact": "3.2.6",
+    "@testing-library/user-event": "14.6.15",
+    "@types/node": "26.6.12",
+    "happy-dom": "21.0.4",
+    "knip": "6.58.0",
+    "typescript": "7.1.2",
+    "vite": "8.4.6",
+    "vitest": "5.1.2"
   }
 }

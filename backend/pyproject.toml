@@ -1,15 +1,12 @@
 [project]
 name = "thera"
-version = "0.1.0"
-description = "Thera — ambient voice companion for Linux"
+version = "1.0.0"
+description = "The backend of Thera: plans goals and carries them out on a Linux desktop"
 requires-python = "==3.12.*"
 dependencies = [
-    "httpx>=0.27",
-    "websocket-client>=1.7",
+    "httpx>=0.28",
+    "msgspec>=0.20",
     "python-xlib>=0.33",
-    "msgspec>=0.22",
-    "python-dotenv>=1.0",
-    "sounddevice>=0.4.6",
     "webrtcvad-wheels>=2.0.14",
 ]
 
@@ -22,10 +19,10 @@ dev = [
     "shellcheck-py>=0.11",
     "vulture>=2.14",
 ]
-
+package = ["pyinstaller>=6.16"]
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=80"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
@@ -33,57 +30,83 @@ include = ["thera*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "--strict-markers --strict-config"
+filterwarnings = ["error"]
+markers = [
+    "app: drives the built app; run by scripts/check app",
+    "desktop: drives a real X server and window manager; run by scripts/check desktop",
+]
 
-# ---------------------------------------------------------------------------
-# mypy gate (B1, ADR-0008): green-then-ratchet. The gate lands at the highest
-# global level that is green; a PR must not lower the strictness of any module
-# it touches. disallow_untyped_defs is a future ratchet PR, not this one.
-# ---------------------------------------------------------------------------
 [tool.mypy]
-python_version = "3.12"
-files = ["thera", "tests"]
-check_untyped_defs = true
-no_implicit_optional = true
-warn_redundant_casts = true
-warn_unused_ignores = true
+strict = true
+files = ["thera", "tests", "../scripts/protocol.py"]
+warn_unreachable = true
 
 [[tool.mypy.overrides]]
-# Deliberate landing carve-out, not open-ended (ADR-0008 §3): test doubles
-# predate the gate; their untyped defs are not checked yet. Milestone-2
-# follow-up flips tests.* to check_untyped_defs = true; until then no PR may
-# lower the strictness of any module it touches.
-module = ["tests.*"]
-check_untyped_defs = false
-
-[[tool.mypy.overrides]]
-# No type stubs exist for these third-party deps; the blanket is per-module,
-# never global (ADR-0008 §3). Ticket 19 adds the audio-extra modules their
-# capture/flags front-end imports lazily behind injectable seams.
-module = [
-        "Xlib.*",
-        "websocket.*",
-        "pyatspi",
-        "pyatspi.*",
-        "latency_smoke",
-        "sounddevice",
-        "sounddevice.*",
-        "webrtcvad",
-        "webrtcvad.*",
-    ]
+# These two ship no type information.
+module = ["Xlib.*", "webrtcvad.*"]
 ignore_missing_imports = true
-
 
 [tool.ruff]
 target-version = "py312"
 line-length = 100
 
 [tool.ruff.lint]
-# The code from before 1.0 is on its way out (ticket 32); its replacement turns the full set on.
-select = ["E9", "F"]
+select = [
+    "A",    # shadowed builtins
+    "ASYNC", # blocking calls in async code
+    "B",
+    "BLE",  # blind except
+    "C4",
+    "C901", # complexity
+    "E",
+    "F",
+    "I",
+    "LOG",
+    "N",
+    "PERF",
+    "PIE",
+    "PLE",
+    "PT",
+    "RET",
+    "RUF",
+    "S",    # security
+    "SIM",
+    "T20",  # print
+    "TRY004",
+    "UP",
+    "W",
+]
+ignore = [
+    "N818",   # an exception is named for what happened: StepFailed, NothingHeard
+    "RUF001", # typographic quotes and dashes in text for people
+    "RUF002",
+    "RUF003",
+    "S603",   # subprocess without a shell; what may run is decided in policy.py
+    "SIM905", # a long word list reads better as text
+]
 
-[tool.vulture]
-paths = ["thera"]
-min_confidence = 100
+[tool.ruff.lint.isort]
+known-first-party = ["tests", "thera"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 12
 
 [tool.ruff.lint.per-file-ignores]
-"__init__.py" = ["F401"]
+"tests/**" = ["S101", "S105", "S106", "S108"]
+
+[tool.vulture]
+paths = ["thera", "tests"]
+min_confidence = 60
+ignore_names = [
+    "optionxform", # read by configparser
+    "pytestmark",
+    # Read by the window.
+    "no_voice",
+    "providers",
+    "shortcut",
+    "starts_on_login",
+    "version",
+]

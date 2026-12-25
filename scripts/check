@@ -2,17 +2,21 @@
 # Run what CI runs. Quiet on success; a failure prints its log.
 #
 #   scripts/check                       everything
-#   scripts/check lint                  ruff, shellcheck, the hook tests, cargo fmt
-#   scripts/check types                 mypy, then vulture (unused code)
+#   scripts/check lint                  ruff, biome, shellcheck, cargo fmt, the hook tests, and
+#                                       whether src/protocol.ts is up to date
+#   scripts/check types                 mypy and tsc, then vulture and knip (unused code)
 #   scripts/check backend [args...]     pytest; args go to pytest, e.g. -k planner
-#   scripts/check frontend [files...]   node --test
+#   scripts/check desktop [args...]     pytest with real windows and keys, on a virtual desktop
+#   scripts/check window [args...]      vitest; args go to vitest, e.g. chip
 #   scripts/check shell                 clippy and the Rust tests (slow the first time)
+#   scripts/check app [args...]         the built app from end to end, on a virtual desktop.
+#                                       Builds a debug one, unless THERA_APP names a program
 #
 # The last line is always "RESULT: PASS" or "RESULT: FAIL (...)".
 # shellcheck disable=SC2329 # the checks are called by name, through run
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
-export PATH="$HOME/.cargo/bin:$PATH"
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" # Rust links are heavy; a small laptop survives two
 
 # Tests never see the user's display, keys or data.
@@ -23,24 +27,42 @@ fi
 py() { uv run --no-sync --project backend "$@"; }
 
 lint() {
-  py ruff check backend || return 1
-  py shellcheck scripts/setup scripts/check scripts/virtual-desktop .claude/hooks/*.sh || return 1
+  (cd backend && uv run --no-sync ruff check . ../scripts && uv run --no-sync ruff format --check . ../scripts) || return 1
+  py shellcheck scripts/setup scripts/check scripts/build scripts/dev scripts/protocol scripts/virtual-desktop .claude/hooks/*.sh || return 1
   python3 -m unittest discover --quiet --start-directory .claude/hooks || return 1
+  scripts/protocol --check || return 1
+  npm run --silent lint || return 1
   cargo fmt --check --manifest-path src-tauri/Cargo.toml
 }
 
 types() (
   cd backend || exit 1
-  uv run --no-sync mypy && uv run --no-sync vulture
+  uv run --no-sync mypy && uv run --no-sync vulture && cd .. && npx tsc && npx knip
 )
 
 backend() (
   cd backend || exit 1
-  uv run --no-sync pytest -q "$@"
+  uv run --no-sync pytest -q -m "not desktop and not app" "$@"
 )
 
-frontend() {
-  if [ $# -gt 0 ]; then node --test "$@"; else npm test --silent; fi
+desktop() (
+  cd backend || exit 1
+  ../scripts/virtual-desktop uv run --no-sync pytest -q -m desktop "$@"
+)
+
+app() (
+  if [ -z "${THERA_APP:-}" ]; then
+    scripts/build --debug || exit 1
+    THERA_APP=src-tauri/target/debug/thera
+  fi
+  THERA_APP=$(realpath "$THERA_APP") || exit 1
+  export THERA_APP
+  cd backend || exit 1
+  ../scripts/virtual-desktop uv run --no-sync pytest -q -m app "$@"
+)
+
+window() {
+  npm test --silent -- "$@"
 }
 
 shell() (
@@ -51,7 +73,7 @@ shell() (
 run() { # run <check> [args...]: one verdict line, plus the log when it fails
   local name=$1 start=$SECONDS log="$logs/$1"
   if "$@" >"$log" 2>&1; then
-    echo "ok    $name ($((SECONDS - start))s) $(grep -E '^[0-9]+ passed|^. pass [0-9]+|^Success:|^test result: ok' "$log" | head -1)"
+    echo "ok    $name ($((SECONDS - start))s) $(grep -E '^[0-9]+ passed|^ +Tests |^Success:|^test result: ok' "$log" | head -1)"
   else
     echo "FAIL  $name ($((SECONDS - start))s)"
     if [ -n "${CI:-}" ]; then cat "$log"; else tail -n 60 "$log"; fi
@@ -68,12 +90,13 @@ trap 'rm -rf "$logs"' EXIT
 
 case "${1:-all}" in
   all)
-    run lint & run types & run backend & run frontend & wait
+    run lint & run types & run backend & run window & run desktop & wait
     run shell
+    run app
     ;;
-  lint | types | backend | frontend | shell) run "$@" ;;
+  lint | types | backend | desktop | window | shell | app) run "$@" ;;
   *)
-    sed -n '2,10s/^# \{0,1\}//p' "$0"
+    sed -n '2,14s/^# \{0,1\}//p' "$0"
     echo "RESULT: FAIL (unknown check: $1)"
     exit 2
     ;;

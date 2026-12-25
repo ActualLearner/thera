@@ -1,62 +1,53 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Thera",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "identifier": "sh.thera.desktop",
   "build": {
-    "frontendDist": "../src/hud",
+    "frontendDist": "../dist",
     "devUrl": "http://localhost:5173",
-    "beforeDevCommand": "",
-    "beforeBuildCommand": ""
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
   },
   "app": {
-    "withGlobalTauri": true,
     "windows": [
       {
-        "label": "hud",
+        "label": "main",
         "title": "Thera",
         "url": "index.html",
-        "width": 1280,
-        "height": 860,
-        "minWidth": 960,
-        "minHeight": 640,
-        "resizable": true,
-        "decorations": true,
-        "transparent": false,
-        "skipTaskbar": false,
-        "alwaysOnTop": false,
+        "width": 1080,
+        "height": 760,
+        "minWidth": 760,
+        "minHeight": 520,
         "center": true,
         "visible": false
       },
       {
         "label": "chip",
-        "title": "Thera Chip",
+        "title": "Thera chip",
         "url": "chip.html",
-        "width": 380,
-        "height": 84,
+        "width": 500,
+        "height": 64,
         "resizable": false,
         "decorations": false,
         "transparent": true,
+        "shadow": false,
         "skipTaskbar": true,
         "alwaysOnTop": true,
-        "focus": false,
+        "visibleOnAllWorkspaces": true,
         "visible": false
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'"
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {
     "active": true,
     "targets": ["deb", "appimage"],
-    "icon": ["icons/icon.png"],
-    "externalBin": ["binaries/thera-backend"],
-    "linux": {
-      "deb": {
-        "depends": []
-      }
-    }
-  },
-  "plugins": {}
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.png"],
+    "category": "Utility",
+    "shortDescription": "A Linux desktop assistant for typed and spoken goals",
+    "longDescription": "Tell Thera what to do, by text or by voice, and it opens apps, sites and files, arranges windows and types for you. It asks before anything risky."
+  }
 }

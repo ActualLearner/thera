@@ -1,10 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability set for the HUD and chip windows: events only plus app commands. Window show/hide/focus is done Rust-side (tray/hud.rs, chip.rs), not via webview ACLs; the sidecar is spawned Rust-side via the shell plugin's Rust API (Supervisor), so the 'shell' permission family is not needed from either webview.",
-  "windows": ["hud", "chip"],
-  "permissions": [
-    "core:default",
-    "core:event:default"
-  ]
+  "description": "Both windows hear events. Everything else goes through the app's own commands.",
+  "windows": ["main", "chip"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
 }

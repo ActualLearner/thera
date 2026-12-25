@@ -20,23 +20,28 @@ export UV_CACHE_DIR="${UV_CACHE_DIR:-$HOME/.cache/uv}"
 export HOME="$VIRTUAL_HOME" XDG_RUNTIME_DIR="$tmp/run" XDG_SESSION_TYPE=x11
 export PULSE_SERVER="unix:$tmp/no-sound" THERA_AUDIO_COMMAND="${THERA_AUDIO_COMMAND:-false}"
 unset WAYLAND_DISPLAY DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS SESSION_MANAGER \
-  XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME KDE_FULL_SESSION THERA_HOME
+  XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_CURRENT_DESKTOP \
+  DESKTOP_SESSION KDE_FULL_SESSION KDE_SESSION_VERSION THERA_HOME
+export THERA_VIRTUAL_DESKTOP=1 # what the desktop tests look for before they press a key
 
 exec 3>"$tmp/display"
 Xvfb -displayfd 3 -screen 0 "${VIRTUAL_SCREEN:-1280x860}x24" -nolisten tcp >"$tmp/xvfb.log" 2>&1 &
 xvfb=$!
 exec 3>&-
-trap 'kill "$xvfb" 2>/dev/null; wait "$xvfb" 2>/dev/null; rm -rf "$tmp"' EXIT
-for _ in $(seq 100); do [ -s "$tmp/display" ] && break; sleep 0.05; done
-[ -s "$tmp/display" ] || { cat "$tmp/xvfb.log" >&2; exit 1; }
+# Services that D-Bus started would hold on to our output for a minute, so the whole session goes.
+trap '[ -s "$tmp/session" ] && pkill -s "$(<"$tmp/session")"
+  kill "$xvfb" 2>/dev/null; wait "$xvfb" 2>/dev/null; rm -rf "$tmp"' EXIT
+for _ in $(seq 600); do [ -s "$tmp/display" ] && break; sleep 0.05; done # slow on a cold CI runner
+[ -s "$tmp/display" ] || { echo "Xvfb did not start:" >&2; cat "$tmp/xvfb.log" >&2; exit 1; }
 DISPLAY=":$(tr -d '[:space:]' <"$tmp/display")"
 export DISPLAY
 
 # shellcheck disable=SC2016 # expands inside the D-Bus session, not here
-dbus-run-session --config-file=/usr/share/dbus-1/session.conf -- bash -c '
+setsid --wait dbus-run-session --config-file=/usr/share/dbus-1/session.conf -- bash -c '
+  ps -o sid= $$ | tr -d " " >"$0/session"
   if command -v openbox >/dev/null; then openbox & else kwin_x11 & fi >"$0/wm.log" 2>&1
   wm=$!
-  for _ in $(seq 100); do
+  for _ in $(seq 300); do
     xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q "window id" && break
     sleep 0.1
   done

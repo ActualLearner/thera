@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Run Thera from source on this desktop, for real: it opens apps, types and moves windows.
+# Reloads the window on every change. Keys come from .env (see .env.example) or from Settings.
+#
+#   scripts/dev                    with your own ~/.thera
+#   THERA_HOME=/tmp/t scripts/dev  with an empty one
+#
+# Quit an installed Thera first: only one can run at a time.
+# To see the window's states without a backend: npm run dev, then localhost:5173/?scene=asking
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+
+environment=()
+[ -f .env ] && environment=(--env-file "$PWD/.env")
+exec uv run --no-sync --project backend "${environment[@]}" npx tauri dev

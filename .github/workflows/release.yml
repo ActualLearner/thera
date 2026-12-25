@@ -1,0 +1,61 @@
+name: Release
+
+# A tag such as v1.0.0 builds the packages, tests both, and leaves a draft release to look at
+# and publish. Started by hand it does the same without the release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    # The oldest system the packages run on: they need its glibc or a newer one.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The tag matches the version
+        if: github.ref_type == 'tag'
+        run: test "v$(node -p "require('./src-tauri/tauri.conf.json').version")" = "$GITHUB_REF_NAME"
+
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            xvfb openbox xterm x11-utils dbus
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.9.18"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - run: scripts/setup
+      - run: scripts/build
+
+      - name: Test the packages
+        run: |
+          sudo apt-get install -y ./release/*.deb
+          THERA_APP=/usr/bin/thera scripts/check app
+          APPIMAGE_EXTRACT_AND_RUN=1 THERA_APP="$(echo release/*.AppImage)" scripts/check app
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: thera
+          path: release/
+          retention-days: 7
+
+      - name: Draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release/* --draft --generate-notes

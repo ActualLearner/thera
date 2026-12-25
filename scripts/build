@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Build Thera. Needs scripts/setup first.
+#
+#   scripts/build            the installable .deb and AppImage, in release/
+#   scripts/build --debug    only src-tauri/target/debug/thera, which uses backend/ as it is
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+
+case "${1:-}" in
+  "") ;;
+  --debug) exec npx tauri build --debug --no-bundle --ci ;;
+  *) sed -n '2,5s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac
+
+# The backend as a folder with its own Python, for machines that have neither.
+backend=src-tauri/target/backend
+rm -rf "$backend" src-tauri/target/release/bundle
+uv run --project backend --locked --group package pyinstaller backend/thera/__main__.py \
+  --name thera-backend --onedir --noconfirm --clean --log-level WARN \
+  --collect-submodules Xlib \
+  --distpath "$backend" --workpath src-tauri/target/pyinstaller --specpath src-tauri/target
+
+# Bundling needs no FUSE this way, so it also works in containers.
+APPIMAGE_EXTRACT_AND_RUN=1 npx tauri build --ci --config src-tauri/tauri.release.json
+
+rm -rf release && mkdir release
+cp src-tauri/target/release/bundle/deb/*.deb src-tauri/target/release/bundle/appimage/*.AppImage release/
+(cd release && sha256sum ./* > SHA256SUMS)
+ls -lh release

@@ -1,97 +1,91 @@
 # Thera
 
-**Your desktop, on voice.**
+Tell your Linux desktop what to do, by typing or by voice.
 
-Thera turns spoken and typed goals into actions on your Linux desktop. Follow
-each step in the console, interrupt a running turn, or queue the next goal.
-A small companion chip keeps Thera within reach while you work.
+![Thera's window: a goal, its steps, and a question before the risky one](docs/design/window-light.png)
 
-## What works today
+Press Ctrl+Space anywhere and say or type a goal, such as "open YouTube and look for lofi",
+"put my browser on the left half" or "how full is my disk?". Thera asks a hosted language model
+for a plan, checks every step against its own rules, asks you about the risky ones, and carries
+the rest out.
 
-- **Desktop planning:** Groq turns a goal into validated, ordered actions.
-- **Console:** real transcripts, expandable run cards, outcomes, Stop, and a
-  queue whose primary action switches between Send and Queue.
-- **Voice:** Deepgram streaming transcription with microphone capture enabled
-  at launch. The classifier handles interrupt and endpointing decisions.
-- **Memory:** a local episode log, search, and a freshly scanned machine profile.
-- **Settings:** per-leg keys, live probes, provider failures, and persistent settings.
-- **First run and companion chip:** setup routing and `Ctrl+Space` where the
-  desktop grants the global shortcut.
+## What it can do
 
-The source build is usable for typed goals. Live microphone controls, automatic
-recovery/vision, and standalone release packaging are being completed. Input
-mode and voice verbosity settings are labelled where they are stored-only.
-The **under-one-second voice-to-action latency is a design target**, not yet a
-measured release guarantee.
+- **Open** apps, web pages, files and folders.
+- **Arrange windows**: focus, close, minimize, maximize, left half, right half.
+- **Type and press keys** in the window you are in, or in one it has just opened.
+- **Look things up** with a few read-only commands, such as `df`, `ls` and `uptime`.
+- **Take the next goal while it is busy**: goals wait in a queue. "Stop" stops, and
+  "actually, …" replaces what it is doing.
+- **Remember** what you asked and what came of it, in a searchable history on your machine.
 
-## Run from source
+## What it asks about first
 
-Requires Linux, Python 3.11+, Node 22+, a current Rust toolchain, and
-[Tauri's Linux prerequisites](https://v2.tauri.app/start/prerequisites/#linux).
-Desktop automation currently targets X11.
+Text and keys that go to a terminal, text for a launcher or an address bar, sites you did not
+name, pressing Enter or closing a window when you did not say so, the Delete key, and system
+shortcuts. Programs in your files and commands outside the short list are refused.
 
-```bash
-python3 -m venv backend/.venv
-backend/.venv/bin/python -m pip install -e './backend[dev,audio]'
-npm install
-```
+The rules are code in [`policy.py`](backend/thera/policy.py), and the model cannot change them.
 
-Add `GROQ_API_KEY` to the checkout-root `.env` to enable typed planning. Add
-`DEEPGRAM_API_KEY` for streaming voice. You can also connect per-leg keys in
-Settings. Exported variables override `.env`; stored keys are the next fallback.
-See [`.env.example`](.env.example) for model and path options. Keep keys private;
-`.env` is ignored by git.
+## Install
 
-Start the frontend server and desktop shell in separate terminals:
+You need an X11 session on Ubuntu 24.04, Debian 13 or newer, or another distribution of the same
+age, on a 64-bit Intel or AMD machine.
+
+Download a file from the [latest release](https://github.com/ActualLearner/thera/releases/latest):
 
 ```bash
-PORT=5173 npm run serve
-npm run tauri dev
+sudo apt install ./Thera_1.0.0_amd64.deb      # Debian, Ubuntu, Mint
 ```
-
-The first-run page opens automatically. Configure voice and providers there,
-then open the console. `Ctrl+Space` opens the companion chip when the shortcut
-is available on your desktop.
-
-For a browser preview with labelled sample data, run `npm run serve` and open
-`http://localhost:5179/?demo=1`.
-
-## Providers and local data
-
-| Leg | Current provider | Configuration |
-|---|---|---|
-| Planner | Groq (`openai/gpt-oss-20b`) | `GROQ_API_KEY`, or planner key in Settings |
-| Speech-to-text | Deepgram (`nova-3`) | `DEEPGRAM_API_KEY`, or speech key in Settings |
-| Classifier | TypeSafe/Jev, with historical Groq fallback | TypeSafe variables in `.env.example`, or classifier key in Settings |
-
-A dedicated free Jev-like classifier is being evaluated. Provider access and
-allowances belong to each account: Groq offers a free plan; Deepgram's signup
-credit is finite. A missing key produces a named failure rather than a fake
-successful turn.
-
-Settings, keys and memory live under `~/.thera/`. Keys are stored separately
-in an atomic `0600` file and are never included in transcript records. Provider
-requests send the information needed for the goal, including the machine
-profile used by the planner. This is a hosted-provider application with local
-memory, rather than an offline assistant.
-
-## Development
 
 ```bash
-npm test
-cd backend
-.venv/bin/python -m pytest -q
-.venv/bin/python -m mypy
+chmod +x Thera_1.0.0_amd64.AppImage           # any other distribution
+./Thera_1.0.0_amd64.AppImage
 ```
 
-Rust checks run from `src-tauri/`: `cargo check --all-targets` and `cargo test`.
+Start Thera from your app menu and paste a Groq key when it asks. A
+[free Groq account](https://console.groq.com/keys) is enough: it covers planning and speech,
+with a daily limit on both. A [Deepgram](https://console.deepgram.com) key is optional and only
+changes who turns your speech into text; in our tests Groq was the quicker one.
 
-Domain language and decisions: [`CONTEXT.md`](CONTEXT.md), [`docs/adr/`](docs/adr/).
-Architecture: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
-Runbook: [`docs/runbook-first-run.md`](docs/runbook-first-run.md).
-Local tickets and implementation history: [`.scratch/thera/`](.scratch/thera/).
+Closing the window leaves Thera in the tray. Quit from there or from Settings.
 
-## License
+## Good to know
 
-Thera is proprietary. Commercial use, hosting, or resale requires a paid
-license. See [`LICENSE`](LICENSE). Contact: hello@thera.sh.
+- **Wayland:** Thera opens apps, links and files there, but Wayland does not let it move windows
+  or type. It says so when a goal needs that. The shortcut needs a hand too: Settings shows the
+  command to bind in your system settings.
+- **Voice** is in English. The microphone is open only while Thera shows "Listening", and a pause
+  ends the sentence.
+- **Thera does not see your screen.** It cannot click buttons or read pages.
+
+## What leaves your machine
+
+With each goal, the planner (Groq) gets the goal, the names of your apps and main folders, the
+titles of your open windows, and a few earlier goals with what came of them. A title can contain
+anything, so Settings can leave titles out. Speech goes to Deepgram if you gave it a key, otherwise
+to Groq. What commands print and what is in your files stay here.
+
+Settings, keys, history and the log are in `~/.thera`. The key and history files are readable
+only by you. There is no telemetry.
+
+## When something goes wrong
+
+Thera names the cause and the way out in the window: a missing or rejected key, a used-up limit, a
+model that is gone, no connection, no microphone. The log is `~/.thera/log.txt`; it holds no goals
+and no keys. [Maintenance](docs/maintenance.md) covers the rest, such as choosing another model or
+server.
+
+## Work on it
+
+```bash
+scripts/setup       # once per checkout
+scripts/dev         # run it from source
+scripts/check       # everything CI runs
+```
+
+Start with [`docs/README.md`](docs/README.md). Agents start with [`AGENTS.md`](AGENTS.md).
+
+## Licence
+
+Proprietary, see [`LICENSE`](LICENSE).
