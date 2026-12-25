@@ -12,7 +12,7 @@ The rules, in one place:
   needs a yes, as does any address that a window title brought up.
 - Files: existing ones in the home folder or on mounted drives. Programs are refused.
 - Text and keys that go to a terminal always need a yes, because they can run something. So
-  do the Delete key and system shortcuts.
+  does text for a launcher or an address bar, the Delete key, and system shortcuts.
 - Pressing Enter needs a yes unless the goal says to send, and closing a window unless the
   goal says to close.
 """
@@ -96,7 +96,6 @@ _CLOSING_KEYS = {"Alt+F4", "Ctrl+W", "Ctrl+Shift+W", "Ctrl+Q", "Ctrl+Shift+Q", "
 #: Shortcuts of the desktop itself that only show or move something. All others are asked
 #: about: on KDE, Ctrl+Alt+Shift+Delete logs out without a question.
 _SAFE_SYSTEM_KEYS = {
-    "Super",
     "Super+D",
     "Super+E",
     "Super+Tab",
@@ -105,6 +104,17 @@ _SAFE_SYSTEM_KEYS = {
     "Super+Left",
     "Super+Right",
 }
+#: Keys that open the desktop's launcher, which starts whatever is typed into it. Thera opens
+#: apps itself.
+_LAUNCHER_KEYS = {"Super", "Alt+F1", "Alt+F2", "Alt+F3", "Alt+Space"}
+#: Keys after which typed text is a command: a launcher, a browser's address bar ("javascript:")
+#: and console, an editor's command palette and terminal.
+_COMMAND_LINE_KEYS = _LAUNCHER_KEYS | set(
+    """
+    Ctrl+L Ctrl+K Ctrl+E Alt+D F6 F1 F12 Ctrl+Shift+C Ctrl+Shift+E Ctrl+Shift+I Ctrl+Shift+J
+    Ctrl+Shift+K Ctrl+Shift+P Ctrl+`
+    """.split()
+)
 
 
 # -- admitting a step -----------------------------------------------------------------------
@@ -253,13 +263,17 @@ class Situation:
     #: None while an app is still opening, or when nothing is open.
     window: Window | None = None
     is_terminal: bool = False
+    #: One of _COMMAND_LINE_KEYS was pressed. Stays so until the goal ends, because nothing on
+    #: the outside shows that the app has left its command line again.
+    is_command_line: bool = False
     closed: int = 0
     titles: tuple[str, ...] = field(default=(), repr=False)
 
     @classmethod
-    def at_start(cls, snapshot: Snapshot) -> "Situation":
+    def at_start(cls, snapshot: Snapshot, earlier: "Situation | None" = None) -> "Situation":
+        """Where a plan begins; `earlier` is where the goal's first plan got stuck."""
         titles = tuple(window.title for window in snapshot.windows.values())
-        return cls(titles=titles).in_front(snapshot.active)
+        return replace(earlier or cls(), titles=titles).in_front(snapshot.active)
 
     def in_front(self, window: Window | None) -> "Situation":
         return replace(self, window=window, is_terminal=bool(window and window.is_terminal))
@@ -275,6 +289,8 @@ class Situation:
                 return replace(self, closed=self.closed + 1)
             case ChangeWindow(change="minimize"):
                 return self
+            case PressKeys(chord=chord) if chord.label in _COMMAND_LINE_KEYS:
+                return replace(self, is_command_line=True)
             case ChangeWindow(window=Window() as window):
                 return self.in_front(window)
             case _:
@@ -292,6 +308,8 @@ def question(move: Move, goal: str, situation: Situation) -> str | None:
             return None if _asks_for(goal, _CLOSE_WORDS) else "You did not ask to close anything."
         case TypeText() if situation.is_terminal:
             return "Text in a terminal can run as a command."
+        case TypeText() if situation.is_command_line:
+            return "Text typed after that key can start something."
         case TypeText(text=text) if "\n" in text and not _asks_for(goal, _SEND_WORDS):
             return "Enter may send what is typed."
         case PressKeys():
@@ -315,12 +333,16 @@ def _question_url(host: str, goal: str, titles: Iterable[str]) -> str | None:
 
 def _question_keys(move: PressKeys, goal: str, situation: Situation) -> str | None:
     label, key = move.chord.label, move.chord.key
+    if label in _LAUNCHER_KEYS:
+        return "This opens a launcher, which can start anything."
     if move.chord.is_global:
         if key.startswith("XF86") or key == "Print" or label in _SAFE_SYSTEM_KEYS:
             return None
         return "This is a system shortcut. It may lock or end your session."
     if situation.is_terminal:
         return "Keys in a terminal can run or stop a command."
+    if situation.is_command_line and key == "Return":
+        return "Enter may start what was typed."
     if key == "Delete":
         return "This may delete something."
     if label in _CLOSING_KEYS and not _asks_for(goal, _CLOSE_WORDS):

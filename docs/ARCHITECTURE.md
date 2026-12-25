@@ -82,7 +82,7 @@ All in `~/.thera`, or in `THERA_HOME`:
 | File | Content |
 |---|---|
 | `settings.json` | Choices made in Settings. A value that no longer fits falls back to its default |
-| `keys.json` | Keys, readable only by the user |
+| `keys.json` | Keys, readable only by the user. A planner key is sent only to the server it was entered for |
 | `history.db` | Finished turns (SQLite), with a word index for search |
 | `log.txt` | What failed, without goals, titles or keys. At most 1 MB |
 

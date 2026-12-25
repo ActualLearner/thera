@@ -203,6 +203,23 @@ def test_text_after_opening_a_terminal_needs_a_yes() -> None:
     assert question(move, "list my files in the terminal", situation)
 
 
+@pytest.mark.parametrize("keys", ["super", "alt+f2", "alt+space", "ctrl+l", "ctrl+shift+j"])
+def test_text_after_a_key_that_opens_a_command_line_needs_a_yes(keys: str) -> None:
+    desktop, goal = snapshot(FIREFOX_WINDOW), "send it"
+    text = admit(Step("type_text", "javascript:alert(1)\n"), desktop)
+    assert question(text, goal, Situation.at_start(desktop)) is None
+    situation = Situation.at_start(desktop).after(admit(Step("press_keys", keys), desktop))
+    # Bringing the same window forward again does not leave its address bar.
+    situation = situation.after(admit(Step("focus_window", "w1"), desktop))
+    assert question(text, goal, situation)
+    assert question(admit(Step("press_keys", "enter"), desktop), goal, situation)
+
+
+@pytest.mark.parametrize("keys", ["super", "alt+f1", "alt+f2", "alt+space"])
+def test_opening_a_launcher_needs_a_yes(keys: str) -> None:
+    assert asks("press_keys", keys, "send it", NOTES_WINDOW)
+
+
 def test_typing_into_an_ordinary_window_just_happens() -> None:
     assert asks("type_text", "milk, eggs", "add milk and eggs", NOTES_WINDOW) is None
 

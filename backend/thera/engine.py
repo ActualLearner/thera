@@ -220,6 +220,8 @@ class _Goal:
         self._turn = turn
         self._began = began
         self._asked_s = 0.0
+        #: What has happened so far, across both plans.
+        self._situation: Situation | None = None
 
     async def reach(self) -> None:
         turn, engine = self._turn, self._engine
@@ -261,7 +263,7 @@ class _Goal:
             view.label = moves[-1].label
         goal = self._turn.goal
         agreed: set[Question] = set()
-        foreseen = Situation.at_start(snapshot)
+        situation = foreseen = Situation.at_start(snapshot, self._situation)
         for move in moves:
             if reason := question(move, goal, foreseen):
                 agreed.add(Question(move.label, reason))
@@ -271,7 +273,6 @@ class _Goal:
             await self._need_yes(ordered)
 
         hands = self._engine.desktop.begin(snapshot)
-        situation = Situation.at_start(snapshot)
         for index, (move, view) in enumerate(zip(moves, views, strict=True)):
             # Ask again when the desktop turned out different from what was foreseen, such as
             # a terminal in front where a browser was expected.
@@ -280,7 +281,7 @@ class _Goal:
             if reason and Question(move.label, reason) not in agreed:
                 await self._need_yes([Question(move.label, reason)])
             await self._do(hands, move, view, _needs_window(plan.steps[index + 1 :]))
-            situation = situation.after(move)
+            self._situation = situation = situation.after(move)
 
     async def _do(self, hands: CarriesOut, move: Move, view: StepView, wait: bool) -> None:
         turn = self._turn

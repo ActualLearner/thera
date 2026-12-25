@@ -11,8 +11,8 @@ The words this project uses for its own things, in code, docs, tickets and PRs.
 - **Step**: one action and the one thing it acts on, as the planner wrote it. A proposal.
 - **Move**: a step the policy has admitted, checked and spelled out. Only moves are carried out.
 - **Question**: a move the user has to say yes to, and the reason.
-- **Situation**: what the policy knows while it goes through a plan: the window in front, whether
-  that is a terminal, what has been closed.
+- **Situation**: what the policy knows while it goes through a goal: the window in front, whether
+  that is a terminal, whether a key has opened a command line, what has been closed.
 - **Queue**: goals waiting for the current one to end, first in, first out.
 - **History**: the finished turns, in `~/.thera/history.db`. The window calls it Memory.
 
