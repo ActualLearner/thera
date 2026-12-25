@@ -18,7 +18,13 @@ const MENU_QUIT: &str = "quit";
 /// Install the tray icon. Called once from `Builder::setup`.
 pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, MENU_OPEN_HUD, "Open HUD", true, None::<&str>)?;
-    let restart = MenuItem::with_id(app, MENU_RESTART_BACKEND, "Restart backend", true, None::<&str>)?;
+    let restart = MenuItem::with_id(
+        app,
+        MENU_RESTART_BACKEND,
+        "Restart backend",
+        true,
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(app, MENU_QUIT, "Quit Thera", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &restart, &quit])?;
 

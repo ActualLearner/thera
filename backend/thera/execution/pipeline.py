@@ -626,8 +626,6 @@ class Pipeline:
                 )
             )
 
-        barge_in_started = self._barge_in is not None
-        queue_started = self._deferred_queue is not None
 
         # The Deferred Queue's Executing mode spans exactly the ActionSequence,
         # so barge-in Enqueues land while it is armed and drain after it ends.

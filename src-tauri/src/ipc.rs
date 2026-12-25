@@ -438,7 +438,9 @@ mod tests {
 
     #[test]
     fn an_hud_event_line_parses_as_an_event_frame() {
-        let frame = parse_backend_frame("{\"state\":\"executing\",\"step_index\":1,\"step_total\":3}").unwrap();
+        let frame =
+            parse_backend_frame("{\"state\":\"executing\",\"step_index\":1,\"step_total\":3}")
+                .unwrap();
         match frame {
             BackendFrame::Event(ev) => {
                 assert_eq!(ev.state, HudState::Executing);
@@ -511,7 +513,9 @@ mod tests {
         assert_eq!(json, "{\"type\":\"cancel_goal\",\"goal_id\":\"g1\"}");
         let back: BackendCommand = serde_json::from_str(&json).unwrap();
         assert_eq!(back, cmd);
-        assert!(serde_json::from_str::<BackendCommand>("{\"type\":\"delete_everything\"}").is_err());
+        assert!(
+            serde_json::from_str::<BackendCommand>("{\"type\":\"delete_everything\"}").is_err()
+        );
     }
 
     #[test]
@@ -523,7 +527,10 @@ mod tests {
             goal: "open Spotify after this".into(),
         };
         let json = serde_json::to_string(&cmd).unwrap();
-        assert_eq!(json, "{\"type\":\"invoke\",\"goal\":\"open Spotify after this\"}");
+        assert_eq!(
+            json,
+            "{\"type\":\"invoke\",\"goal\":\"open Spotify after this\"}"
+        );
         let back: BackendCommand = serde_json::from_str(&json).unwrap();
         assert_eq!(back, cmd);
     }
@@ -642,7 +649,10 @@ mod tests {
             BackendFrame::Settings(settings) => {
                 assert_eq!(settings.settings["values"]["input_modes"], "hold-to-talk");
                 assert_eq!(settings.settings["store"]["status"], "ok");
-                assert_eq!(settings.settings["paths"]["keys"], "/home/you/.thera/keys.json");
+                assert_eq!(
+                    settings.settings["paths"]["keys"],
+                    "/home/you/.thera/keys.json"
+                );
             }
             _ => panic!("expected settings frame"),
         }

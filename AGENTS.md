@@ -1,18 +1,29 @@
-# Thera session continuity
+# AGENTS.md
 
-Before starting or resuming Thera work, read
-`/tmp/thera-session-handoff.md`. It contains the recovered user requirements,
-current blockers, source sessions and next actions. Update it after meaningful
-progress so the next session can continue.
+Thera is a push-to-talk assistant for the Linux desktop. A Tauri shell in `src-tauri/`, a
+window in `src/`, and a Python backend in `backend/thera` that plans a goal with a hosted
+model and carries it out. Vocabulary: `CONTEXT.md`. Where the work stands:
+`.scratch/thera/RESUME.md`.
 
-If the temporary handoff is missing, reconstruct it from these Codex sessions
-in `/home/actual/.codex/sessions/2026/11/12/`, in chronological order:
+## Start
 
-- `01a1cf13-4f8c-7f52-b196-7bfc5106fdce`
-- `01a1cf2f-e171-7b61-b794-e657043d35f6`
-- `01a1cf4b-f117-70e2-ae27-2055fa83267c`
-- `01a1cf57-5e85-7710-a893-2478b34dd8e3`
+Work in a worktree cut from `origin/main`; the main checkout holds the user's own changes.
 
-Then read `.scratch/thera/RESUME.md` for implementation history. Its old
-next-actions/reset recipe and provider-signup directions are stale; preserve
-the integration work and apply the later user instructions.
+```bash
+git worktree add -b <type>/<slug> .claude/worktrees/<slug> origin/main
+cd .claude/worktrees/<slug> && scripts/setup
+```
+
+## Verify
+
+`scripts/check` runs exactly what CI runs. Done means its last line is `RESULT: PASS`; paste
+the output in the PR. While iterating, run one part: `scripts/check backend -k planner`.
+
+## Rules
+
+- **Thera controls a real desktop, and the user is sitting at it.** Run the app, or anything
+  that sends keys or moves windows, through `scripts/virtual-desktop <command>`.
+- Tests make zero calls to Groq or Deepgram. `.env` holds the user's real keys, and the
+  accounts are free ones with daily limits: a live call is a decision, not a test.
+- One ticket, one branch, one PR. A bug fix starts with a failing test.
+- Every `noqa`, `type: ignore`, `eslint-disable` or `allow` states its reason.

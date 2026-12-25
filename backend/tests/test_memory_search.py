@@ -10,7 +10,7 @@ this build. Tests pin that label instead of claiming semantic vectors.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import pytest
 from thera.contracts import Tool

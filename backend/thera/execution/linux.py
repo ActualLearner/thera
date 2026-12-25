@@ -63,7 +63,7 @@ import logging
 import os
 import subprocess
 import threading
-from typing import Any, Callable, Protocol, TypeGuard, assert_never, cast
+from typing import Callable, Protocol, TypeGuard, assert_never, cast
 
 from thera.contracts import GroundingResolver, Step, StepResult
 from thera.execution.policy import CommandPolicy

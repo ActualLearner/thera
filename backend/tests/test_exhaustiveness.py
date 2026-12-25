@@ -18,8 +18,6 @@ from thera.audio.capture import (
     CaptureCause,
     MicCaptureStarted,
     MicCaptureDegraded,
-    SilenceTurn,
-    SpeechTurnDispatched,
     start_mic_capture,
 )
 from thera.audio.endpointing import EndpointDecision, EndpointReason
@@ -279,7 +277,6 @@ def test_the_typed_goal_outcome_surface_is_exhaustive() -> None:
     episodes outcomes, the ticket-27 keys outcomes, and the ticket-26
     settings outcomes)."""
 
-    from thera.interrupts.barge_in import InterruptOutcome
     from thera.queue.deferred import (
         InvalidSidecarCommand as _Invalid,
         QueueOutcome,

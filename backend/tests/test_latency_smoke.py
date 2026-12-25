@@ -8,7 +8,6 @@ script is imported from scripts/ via sys.path — it is not a package module.
 
 from __future__ import annotations
 
-import os
 import sys
 import pathlib
 

@@ -193,7 +193,6 @@ def test_from_env_explicit_key_overrides_the_environment(monkeypatch):
     monkeypatch.setenv("DEEPGRAM_API_KEY", "env-key")
     monkeypatch.delenv("NEBIUS_API_KEY", raising=False)
 
-    from thera.audio.stt import DeepgramStreamingTransport
 
     stt = StreamingSTT.from_env(api_key="stored-key")
     assert stt.provider_name == "deepgram-streaming"

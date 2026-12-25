@@ -13,7 +13,6 @@ misuse is the one fail-loud path (ValueError).
 
 from __future__ import annotations
 
-import json
 import logging
 import math
 from typing import Any, cast

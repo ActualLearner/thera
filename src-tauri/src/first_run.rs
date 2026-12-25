@@ -8,10 +8,10 @@
 //!
 //! - no marker          → `completed:false`, no reason (the honest first boot)
 //! - a regular file     → `completed:true` — presence-based; the content is
-//!                         not parsed, so a truncated write still counts once
-//!                         the file exists
+//!   not parsed, so a truncated write still counts once
+//!   the file exists
 //! - a directory or an unreadable entry → `completed:false` with the real
-//!                         shape/read problem named
+//!   shape/read problem named
 //!
 //! `first_run_complete` creates the parent directory and writes
 //! `{"completed":true,"at":<epoch seconds>}` atomically (temp file + rename,
@@ -178,7 +178,10 @@ fn write_atomically(path: &Path, payload: &[u8]) -> std::io::Result<()> {
     let name = path
         .file_name()
         .ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, "marker path has no file name")
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "marker path has no file name",
+            )
         })?
         .to_string_lossy()
         .into_owned();
@@ -257,7 +260,10 @@ mod tests {
         let path = tmp.path().join("first-run.json");
         let status = status_at(&path);
         assert!(!status.completed, "no file: no completed claim");
-        assert_eq!(status.reason, None, "a missing file is the normal first boot");
+        assert_eq!(
+            status.reason, None,
+            "a missing file is the normal first boot"
+        );
         assert_eq!(status.path, path.display().to_string());
     }
 
@@ -296,7 +302,10 @@ mod tests {
         fs::write(&file, b"regular file").unwrap();
         let path = file.join("first-run.json");
         let status = status_at(&path);
-        assert!(!status.completed, "an unreadable marker is not completed either");
+        assert!(
+            !status.completed,
+            "an unreadable marker is not completed either"
+        );
         assert!(status.reason.is_some(), "the error is named");
     }
 
@@ -336,7 +345,11 @@ mod tests {
         let path = tmp.path().join("first-run.json");
         fs::write(&path, "stale content").unwrap();
         let written = complete_at(&path);
-        assert!(written.saved, "re-completing is allowed: {:?}", written.reason);
+        assert!(
+            written.saved,
+            "re-completing is allowed: {:?}",
+            written.reason
+        );
         let content = fs::read_to_string(&path).unwrap();
         assert!(content.starts_with("{\"completed\":true,\"at\":"));
         assert!(!content.contains("stale content"));
@@ -351,7 +364,11 @@ mod tests {
         let written = complete_at(&path);
         assert!(!written.saved, "a write must never claim saved on failure");
         assert!(
-            written.reason.as_deref().unwrap_or("").contains("not-a-directory"),
+            written
+                .reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("not-a-directory"),
             "the failure names the real cause: {:?}",
             written.reason
         );
@@ -383,10 +400,17 @@ mod tests {
         let status = status_marker(None);
         assert!(!status.completed);
         assert!(status.path.is_empty(), "no home means no path to name");
-        assert!(status.reason.as_deref().unwrap_or("").contains("no home directory"));
+        assert!(status
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("no home directory"));
 
         let written = complete_marker(None);
-        assert!(!written.saved, "cannot save a marker with no resolvable path");
+        assert!(
+            !written.saved,
+            "cannot save a marker with no resolvable path"
+        );
         assert!(written.reason.is_some());
     }
 }

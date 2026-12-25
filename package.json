@@ -2,7 +2,7 @@
   "name": "thera-hud",
   "version": "0.1.0",
   "private": true,
-  "description": "Thera Desktop Shell — tray + HUD frontend",
+  "description": "Thera Desktop Shell \u2014 tray + HUD frontend",
   "type": "module",
   "scripts": {
     "test": "node --test \"test/**/*.test.mjs\"",
@@ -14,5 +14,8 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

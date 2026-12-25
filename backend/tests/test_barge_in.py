@@ -662,7 +662,6 @@ def test_a_stale_kill_effect_cannot_rearm_the_next_executions_token() -> None:
     observer.start()
     assert token.entered_request.wait(5.0)
 
-    race_results: list[InterruptOutcome] = []
     started_next = threading.Event()
 
     if _controller_window_open(controller):
@@ -1502,7 +1501,6 @@ def test_reconfigure_keeps_the_fsm_lifecycle_intact_across_the_swap():
 
 def test_reconfigure_validates_the_classifier_shape_like_the_constructor():
     controller, classifier, _kill, _token = _controller(InterruptLabel.IGNORE)
-    before = classifier
 
     with pytest.raises(ValueError):
         controller.reconfigure(cast(InterruptClassifier, object()))
