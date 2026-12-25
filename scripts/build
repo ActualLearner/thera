@@ -5,7 +5,7 @@
 #   scripts/build --debug    only src-tauri/target/debug/thera, which uses backend/ as it is
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-export PATH="$HOME/.cargo/bin:$PATH"
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 
 case "${1:-}" in

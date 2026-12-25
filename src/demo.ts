@@ -32,8 +32,8 @@ const step = (label: string, state: StepView["state"] = "done", detail = ""): St
 });
 
 const DISK = `Filesystem      Size  Used Avail Use% Mounted on
-/dev/nvme0n1p5  167G  143G   16G  91% /
-/dev/nvme0n1p1  256M   64M  193M  25% /boot/efi`;
+/dev/sda2       100G   40G   55G  43% /
+/dev/sda1       512M  128M  384M  25% /boot/efi`;
 
 const PAST = [
   turn("a", "Open YouTube and look for lofi music", {

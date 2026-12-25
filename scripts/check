@@ -16,7 +16,7 @@
 # shellcheck disable=SC2329 # the checks are called by name, through run
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
-export PATH="$HOME/.cargo/bin:$PATH"
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" # Rust links are heavy; a small laptop survives two
 
 # Tests never see the user's display, keys or data.
@@ -28,7 +28,7 @@ py() { uv run --no-sync --project backend "$@"; }
 
 lint() {
   (cd backend && uv run --no-sync ruff check . ../scripts && uv run --no-sync ruff format --check . ../scripts) || return 1
-  py shellcheck scripts/setup scripts/check scripts/build scripts/protocol scripts/virtual-desktop .claude/hooks/*.sh || return 1
+  py shellcheck scripts/setup scripts/check scripts/build scripts/dev scripts/protocol scripts/virtual-desktop .claude/hooks/*.sh || return 1
   python3 -m unittest discover --quiet --start-directory .claude/hooks || return 1
   scripts/protocol --check || return 1
   npm run --silent lint || return 1

@@ -48,6 +48,8 @@ class GuardTests(unittest.TestCase):
             "src-tauri/target/debug/thera",
             "THERA_HOME=/tmp/x timeout 5 ./target/release/thera",
             "cargo run",
+            "scripts/dev",
+            "./release/Thera_1.0.0_amd64.AppImage --hidden",
             "python -m thera",
             "uv run --project backend python -m thera",
         ):

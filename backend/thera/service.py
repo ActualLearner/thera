@@ -59,6 +59,7 @@ class Service:
         )
         self._voice = Voice(
             record=lambda: frames(self._recorder or []),
+            prepare=self._transcriber.warm_up,
             transcribe=self._transcriber.transcribe,
             emit=emit,
             heard=self._engine.hear,
