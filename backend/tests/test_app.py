@@ -11,6 +11,7 @@ import signal
 import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import closing, suppress
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ from Xlib.display import Display
 
 from tests.pretend import PretendServer, until
 from thera.desktop.keyboard import Chord
+from thera.desktop.model import Window
 from thera.desktop.x11 import X11
 
 pytestmark = pytest.mark.app
@@ -45,22 +47,26 @@ class RunningApp:
 
     def is_shown(self, title: str) -> bool:
         """Whether one of Thera's own windows is on the screen."""
-        return title in self._titles("_NET_CLIENT_LIST")
+        return title in self._windows("_NET_CLIENT_LIST")
 
     def has_focus(self, title: str) -> bool:
-        return title in self._titles("_NET_ACTIVE_WINDOW")
+        return title in self._windows("_NET_ACTIVE_WINDOW")
 
-    def _titles(self, windows: str) -> list[str]:
-        """The titles of the visible windows that a property of the root window lists."""
+    async def close_window(self, title: str) -> bool:
+        identifier = self._windows("_NET_CLIENT_LIST")[title]
+        return await self.screen.close_window(Window(identifier, "thera", title))
+
+    def _windows(self, listed: str) -> dict[str, int]:
+        """The visible windows that a property of the root window lists, by their titles."""
         root = self._display.screen().root
-        found = root.get_full_property(self._display.intern_atom(windows), X.AnyPropertyType)
-        titles = []
+        found = root.get_full_property(self._display.intern_atom(listed), X.AnyPropertyType)
+        windows = {}
         for identifier in found.value if found else []:
             window = self._display.create_resource_object("window", identifier)
             with suppress(error.XError):  # it has just closed
                 if window.get_attributes().map_state == X.IsViewable:
-                    titles.append(str(window.get_wm_name()))
-        return titles
+                    windows[str(window.get_wm_name())] = identifier
+        return windows
 
     def outcomes(self) -> list[tuple[str, str]]:
         with closing(sqlite3.connect(self._folder / "history.db")) as database:
@@ -118,10 +124,12 @@ async def test_from_a_typed_goal_to_the_tray(
     await until(lambda: not app.is_shown("Thera chip") and not is_alive(listener))
     await until(lambda: app.has_focus("Notebook"))
 
-    # A second start only calls the first one.
-    second = await app.start("--listen")
-    assert await asyncio.wait_for(second.wait(), 10) == 0
-    await until(lambda: app.is_shown("Thera chip"))
+    # Closing the window only hides it, and a second start only calls the first one.
+    assert await app.close_window("Thera")
+    for arguments, title in (["--listen"], "Thera chip"), ([], "Thera"):
+        second = await app.start(*arguments)
+        assert await asyncio.wait_for(second.wait(), 10) == 0
+        await until(partial(app.is_shown, title))
 
     # The backend never outlives the shell, however that ends. (An AppImage has a launcher
     # around the shell, so the shell is whoever started the backend.)

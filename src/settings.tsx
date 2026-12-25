@@ -175,7 +175,7 @@ export function SettingsPage({ bridge, status, shell }: SettingsProps) {
         </Row>
         <p class="hint row">
           With each goal the planner also gets the names of your apps and main folders, and a few
-          earlier goals. Files, screenshots and what commands print never leave this computer.
+          earlier goals with what came of them. Files and what commands print stay on this computer.
         </p>
       </Card>
 

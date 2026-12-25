@@ -1,6 +1,6 @@
 # ADR-0009: Persistent X11 client + CDP/AX pre-warming
 
-**Status:** Accepted (ticket 16; live latency unverified)
+**Status:** Superseded by [ADR-0010](0010-scope-of-1.0.md). The X11 connection stays open as decided here; the browser part is gone
 **Date:** 2026-10-20
 
 ## Context
