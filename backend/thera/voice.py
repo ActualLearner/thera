@@ -46,6 +46,12 @@ class Voice:
         if self._task is not None:
             self._task.cancel()
 
+    async def close(self) -> None:
+        """Close the microphone for good."""
+        self.cancel()
+        if self._task is not None:
+            await self._task
+
     async def _listen(self) -> None:
         problem = ""
         try:

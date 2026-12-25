@@ -35,7 +35,7 @@ class PlansGoals(Protocol):
         self,
         goal: str,
         snapshot: Snapshot,
-        earlier: Sequence[str] = (),
+        earlier: Sequence[Turn] = (),
         attempt: Attempt | None = None,
     ) -> Plan: ...
 
@@ -229,7 +229,7 @@ class _Goal:
             snapshot = await engine.desktop.snapshot()
             plan = await engine.planner.plan(turn.goal, snapshot, earlier, attempt)
             turn.reply = plan.reply.strip()
-            views = [StepView(f"{step.action} {step.target}") for step in plan.steps]
+            views = [StepView(_draft_label(step)) for step in plan.steps]
             turn.steps = [step for step in turn.steps if step.state in {"done", "failed"}] + views
             try:
                 await self._carry_out(plan, views, snapshot)
@@ -237,9 +237,13 @@ class _Goal:
             except StepFailed as failure:
                 if attempt is not None:
                     raise
+                states = [
+                    (f"{s.action} {s.target}", v.state)
+                    for s, v in zip(plan.steps, views, strict=True)
+                ]
                 attempt = Attempt(
-                    done=tuple(step.label for step in turn.steps if step.state == "done"),
-                    failed=next((s.label for s in views if s.state == "failed"), "the plan"),
+                    done=tuple(step for step, state in states if state == "done"),
+                    failed=next((step for step, state in states if state == "failed"), "the plan"),
                     reason=str(failure),
                 )
                 turn.state = "retrying"
@@ -288,7 +292,7 @@ class _Goal:
         try:
             view.detail = await hands.do(move, then_uses_window=wait)
         except StepFailed as failure:
-            view.state, view.detail = "failed", str(failure)
+            view.state, view.detail = "failed", failure.output or str(failure)
             raise
         view.state = "done"
         self._engine.show(turn)
@@ -299,6 +303,11 @@ class _Goal:
         self._asked_s += time.monotonic() - started
         if not allowed:
             raise _Refused("You said no, so nothing more was done.")
+
+
+def _draft_label(step: Step) -> str:
+    """What to call a step until the policy has turned it into a move."""
+    return f"{step.action.replace('_', ' ').capitalize()}: {step.target}"
 
 
 def _needs_window(steps: Sequence[Step]) -> bool:

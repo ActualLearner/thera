@@ -72,8 +72,10 @@ async def test_commands_run_in_the_home_folder_with_limits(
 ) -> None:
     (tmp_path / "cv.pdf").touch()
     assert await run_command(("ls",), tmp_path) == "cv.pdf"
-    with pytest.raises(StepFailed, match="No such file"):
+    with pytest.raises(StepFailed) as failed:
         await run_command(("ls", "nope"), tmp_path)
+    assert "No such file" in failed.value.output
+    assert "nope" not in str(failed.value)
     with pytest.raises(StepFailed, match="not installed"):
         await run_command(("no-such-program",), tmp_path)
     assert len(await run_command(("seq", "9999"), tmp_path)) < 4100

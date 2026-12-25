@@ -43,8 +43,8 @@ _POLITE = re.compile(r"^(hey |ok |okay )?thera |^please | please$| thera$")
 _REPLACE_START = re.compile(r"^(actually|instead|no|wait|sorry)\b[ ,]+(?=\S+ \S)", re.IGNORECASE)
 _REPLACE_END = re.compile(r",? instead[.!]*$", re.IGNORECASE)
 _LATER = re.compile(
-    r"^(and )?(then|after that|afterwards|next|when you're done|when you are done|once you're done"
-    r"|when that's done|after this)\b[ ,]+"
+    r"^(and )?(then|after that|afterwards|next(?=,)|when you're done|when you are done"
+    r"|once you're done|when that's done|after this)\b[ ,]+"
 )
 
 

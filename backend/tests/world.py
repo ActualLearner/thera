@@ -9,6 +9,7 @@ from thera.errors import StepFailed
 from thera.moves import ChangeWindow, Move, OpenApp
 from thera.plan import Action, Plan, Step
 from thera.planner import Attempt
+from thera.protocol import Turn
 
 FIREFOX = App("Firefox", Path("/apps/firefox.desktop"), window_classes=frozenset({"firefox"}))
 TERMINAL = App("Konsole", Path("/apps/konsole.desktop"), is_terminal=True)
@@ -36,13 +37,13 @@ class FakePlanner:
         self.plans = list(plans)
         self.goals: list[str] = []
         self.attempts: list[Attempt | None] = []
-        self.earlier: list[list[str]] = []
+        self.earlier: list[list[Turn]] = []
 
     async def plan(
         self,
         goal: str,
         snapshot: Snapshot,
-        earlier: Sequence[str] = (),
+        earlier: Sequence[Turn] = (),
         attempt: Attempt | None = None,
     ) -> Plan:
         self.goals.append(goal)

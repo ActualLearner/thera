@@ -12,7 +12,14 @@ class TheraError(Exception):
 
 
 class StepFailed(TheraError):
-    """A step did not do what it says. The planner may try the rest another way."""
+    """A step did not do what it says. The planner may try the rest another way.
+
+    The message goes to the planner. `output` is what a program printed: only the user sees it.
+    """
+
+    def __init__(self, message: str, output: str = "") -> None:
+        super().__init__(message)
+        self.output = output
 
 
 class StepRefused(TheraError):

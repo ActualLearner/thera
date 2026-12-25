@@ -19,6 +19,7 @@ from thera.desktop.model import Snapshot
 from thera.errors import ProviderError
 from thera.plan import MAX_STEPS, PLAN_SCHEMA, Plan
 from thera.policy import COMMANDS
+from thera.protocol import Turn
 from thera.providers import provider_name, request
 
 TIMEOUT_S = 20.0
@@ -72,7 +73,11 @@ class PlannerSetup:
 
 @dataclass(frozen=True)
 class Attempt:
-    """A first try that did not work out, for the planner to work around."""
+    """A first try that did not work out, for the planner to work around.
+
+    Steps are in the planner's own words, such as "focus_window w2", so that no window title
+    gets out this way.
+    """
 
     done: tuple[str, ...]
     failed: str
@@ -96,7 +101,7 @@ class Planner:
         self,
         goal: str,
         snapshot: Snapshot,
-        earlier: Sequence[str] = (),
+        earlier: Sequence[Turn] = (),
         attempt: Attempt | None = None,
     ) -> Plan:
         """Ask for a plan. Raises ProviderError when no model gives a usable one."""
@@ -184,7 +189,7 @@ def read_plan(answer: Any) -> Plan:
 def describe(
     goal: str,
     snapshot: Snapshot,
-    earlier: Sequence[str],
+    earlier: Sequence[Turn],
     attempt: Attempt | None,
     setup: PlannerSetup,
 ) -> str:
@@ -199,7 +204,7 @@ def describe(
         "defaults": snapshot.defaults,
         "folders": snapshot.folders,
         "windows": windows if not snapshot.no_control else "out of reach in this session",
-        "earlier goals": list(earlier),
+        "earlier goals": [_recap(turn, setup.share_titles) for turn in earlier],
     }
     parts = [f"Context: {json.dumps(context, ensure_ascii=False)}"]
     if attempt:
@@ -210,3 +215,13 @@ def describe(
         )
     parts.append(f"Goal: {goal}")
     return "\n\n".join(parts)
+
+
+def _recap(turn: Turn, share_titles: bool) -> str:
+    """An earlier goal in one line. What was done can have window titles in it."""
+    when = datetime.fromtimestamp(turn.started_at).strftime("%a %Y-%m-%d %H:%M")
+    line = f"{when} “{turn.goal[:120]}” → {turn.state}"
+    if not share_titles:
+        return line
+    did = "; ".join(step.label for step in turn.steps if step.state == "done")
+    return f"{line}: {(did or turn.reply or turn.error)[:200]}"

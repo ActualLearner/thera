@@ -1,0 +1,47 @@
+/* Every colour, size and radius. Components use these names and nothing else. */
+
+:root {
+  color-scheme: light dark;
+
+  --page: light-dark(#f7f2e9, #141110);
+  --band: light-dark(#eee6d8, #1b1714);
+  --card: light-dark(#fffdf8, #231e1a);
+  --hover: light-dark(#e5dbc9, #2c2621);
+  --field: light-dark(#fffdf8, #0f0c0b);
+
+  --ink: light-dark(#3f372e, #e2d9cb);
+  --quiet: light-dark(#665c4e, #a89e8c);
+  --line: light-dark(#ddd2be, #38302a);
+  --field-line: light-dark(#a99b83, #6b6054);
+
+  /* Amber: the thing to press, and the thing that needs you. */
+  --primary: light-dark(#8a5a10, #d9a44a);
+  --on-primary: light-dark(#fffaf0, #1a130a);
+  --primary-hover: light-dark(#744a09, #e6b663);
+  --primary-tint: light-dark(#f5e6c8, #35291a);
+  --primary-tint-strong: light-dark(#e8d2a6, #4c3a22);
+  --attention: light-dark(#7d500b, #dfae5a);
+
+  /* Teal: it worked. */
+  --good: light-dark(#146b58, #4fd1b0);
+
+  --scrim: light-dark(rgb(63 55 46 / 0.4), rgb(0 0 0 / 0.6));
+
+  --font: "IBM Plex Sans", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, monospace;
+  --small: 13px;
+  --body: 15px;
+  --title: 17px;
+  --large: 26px;
+
+  --radius: 12px;
+  --radius-small: 8px;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+}

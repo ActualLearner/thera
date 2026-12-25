@@ -72,7 +72,9 @@ class TypeText:
     @property
     def label(self) -> str:
         # Never cut: the user may be approving this.
-        return f"Type “{self.text.replace('\n', ' ⏎ ').strip()}”"
+        text = self.text.rstrip("\n")
+        enter = ", then press Enter" if text != self.text else ""
+        return f"Type “{text.replace('\n', ' ⏎ ')}”{enter}"
 
 
 @dataclass(frozen=True)
@@ -87,10 +89,12 @@ class PressKeys:
 @dataclass(frozen=True)
 class RunCommand:
     argv: tuple[str, ...]
+    #: As the plan wrote it, with ~ for the home folder.
+    shown: str
 
     @property
     def label(self) -> str:
-        return f"Run {' '.join(self.argv)}"
+        return f"Run {self.shown}"
 
 
 Move = OpenApp | OpenUrl | OpenPath | ChangeWindow | TypeText | PressKeys | RunCommand

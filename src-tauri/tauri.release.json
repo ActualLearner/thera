@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": { "target/backend/thera-backend/": "backend/" },
+    "linux": {
+      "deb": {
+        "depends": ["libglib2.0-bin", "xdg-utils"],
+        "recommends": ["pulseaudio-utils"]
+      }
+    }
+  }
+}

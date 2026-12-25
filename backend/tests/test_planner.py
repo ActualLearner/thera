@@ -11,6 +11,7 @@ from tests.world import FIREFOX_WINDOW, NOTES_WINDOW, snapshot
 from thera.errors import ProviderError
 from thera.plan import ACTIONS, MAX_STEPS, Step
 from thera.planner import SYSTEM_PROMPT, Attempt, Planner, PlannerSetup
+from thera.protocol import StepView, Turn
 
 GROQ = "https://api.groq.com/openai/v1"
 KEY = "gsk_made_up_key_for_tests"
@@ -87,12 +88,16 @@ async def test_window_titles_stay_here_when_the_user_says_so(
     server: Server, planner_for: Make
 ) -> None:
     desktop = snapshot(FIREFOX_WINDOW)
-    await planner_for().plan("hi", desktop)
-    await planner_for(share_titles=False).plan("hi", desktop)
+    did = [StepView(f"Switch to {FIREFOX_WINDOW.title}", "done")]
+    earlier = [Turn("1", "show me the offers", 1_700_000_000.0, state="done", steps=did)]
+    await planner_for().plan("hi", desktop, earlier)
+    await planner_for(share_titles=False).plan("hi", desktop, earlier)
     shared, private = (body["messages"][1]["content"] for body in server.bodies)
     assert FIREFOX_WINDOW.title in shared
     assert FIREFOX_WINDOW.title not in private
     assert "firefox" in private
+    assert f"“show me the offers” → done: Switch to {FIREFOX_WINDOW.title}" in shared
+    assert "“show me the offers” → done" in private
 
 
 async def test_the_home_folder_and_user_name_are_not_sent(
@@ -104,10 +109,10 @@ async def test_the_home_folder_and_user_name_are_not_sent(
 
 
 async def test_a_second_try_says_what_went_wrong(server: Server, planner_for: Make) -> None:
-    attempt = Attempt(("Open Notes",), "Open Gimp", "No app called “Gimp” is installed.")
+    attempt = Attempt(("open_app Notes",), "open_app Gimp", "No app called “Gimp” is installed.")
     await planner_for().plan("edit", snapshot(), attempt=attempt)
     message = server.bodies[0]["messages"][1]["content"]
-    assert "Done: Open Notes. Failed: Open Gimp" in message
+    assert "Done: open_app Notes. Failed: open_app Gimp" in message
 
 
 async def test_a_full_model_hands_over_and_rests(server: Server, planner_for: Make) -> None:

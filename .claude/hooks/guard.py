@@ -24,9 +24,7 @@ DESKTOP = (
 )
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1.*?^\s*\2\s*$", re.DOTALL | re.MULTILINE)
 #: Programs that act on whatever display they find.
-APP_COMMANDS = re.compile(
-    r"(^|/)(thera|thera-backend)$|^thera_backend\.py$|(^|/)thera_backend\.py$"
-)
+APP_COMMANDS = re.compile(r"(^|/)(thera|thera-backend|Thera\S*\.AppImage)$")
 
 
 def split_commands(line: str) -> list[list[str]]:

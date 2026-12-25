@@ -19,6 +19,7 @@ dev = [
     "shellcheck-py>=0.11",
     "vulture>=2.14",
 ]
+package = ["pyinstaller>=6.16"]
 
 [build-system]
 requires = ["setuptools>=80"]
@@ -33,11 +34,14 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "--strict-markers --strict-config"
 filterwarnings = ["error"]
-markers = ["desktop: drives a real X server and window manager; run by scripts/check desktop"]
+markers = [
+    "app: drives the built app; run by scripts/check app",
+    "desktop: drives a real X server and window manager; run by scripts/check desktop",
+]
 
 [tool.mypy]
 strict = true
-files = ["thera", "tests"]
+files = ["thera", "tests", "../scripts/protocol.py"]
 warn_unreachable = true
 
 [[tool.mypy.overrides]]
@@ -83,6 +87,9 @@ ignore = [
     "S603",   # subprocess without a shell; what may run is decided in policy.py
     "SIM905", # a long word list reads better as text
 ]
+
+[tool.ruff.lint.isort]
+known-first-party = ["tests", "thera"]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 12

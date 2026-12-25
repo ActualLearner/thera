@@ -38,5 +38,5 @@ async def run_command(argv: tuple[str, ...], home: Path) -> str:
             await process.wait()
     text = output.decode(errors="replace").strip()
     if process.returncode:
-        raise StepFailed(text[:300] or f"{argv[0]} failed.")
+        raise StepFailed(f"{argv[0]} reported a problem.", text[:300])
     return text if len(text) <= MAX_OUTPUT else f"{text[:MAX_OUTPUT]}\n…"

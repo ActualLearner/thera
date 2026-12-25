@@ -2,7 +2,6 @@
 
 import sqlite3
 from collections.abc import Sequence
-from datetime import datetime
 from pathlib import Path
 
 import msgspec
@@ -70,13 +69,13 @@ class HistoryStore:
             return []
         return self._read(" ".join(words), limit)
 
-    def recall(self, goal: str, recent: int = 6, matching: int = 4) -> list[str]:
-        """Earlier goals worth telling the planner about, oldest first, one line each."""
+    def recall(self, goal: str, recent: int = 6, matching: int = 4) -> list[Turn]:
+        """The latest turns, and those that share words with the goal, oldest first."""
         turns = {turn.id: turn for turn in self._read("", recent)}
         words = [f'"{word}"' for word in _words(goal) if word not in _COMMON_WORDS]
         if words:
             turns |= {turn.id: turn for turn in self._read(" OR ".join(words), matching)}
-        return [_line(turn) for turn in sorted(turns.values(), key=lambda t: t.started_at)]
+        return sorted(turns.values(), key=lambda turn: turn.started_at)
 
     def _read(self, match: str, limit: int) -> list[Turn]:
         where = "WHERE id IN (SELECT id FROM words WHERE words MATCH ?)" if match else ""
@@ -90,10 +89,3 @@ class HistoryStore:
 
 def _words(text: str) -> list[str]:
     return "".join(c if c.isalnum() else " " for c in text.casefold()).split()
-
-
-def _line(turn: Turn) -> str:
-    when = datetime.fromtimestamp(turn.started_at).strftime("%a %Y-%m-%d %H:%M")
-    did = "; ".join(step.label for step in turn.steps if step.state == "done")
-    outcome = did or turn.reply or turn.error
-    return f"{when} “{turn.goal[:120]}” → {turn.state}: {outcome[:200]}"
