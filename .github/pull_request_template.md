@@ -1,15 +1,14 @@
-## What this PR does
+## Summary
 
-<!-- one or two lines -->
+<!-- The smallest diagram, tree or diff that makes the point. Ticket: .scratch/thera/issues/NN -->
 
-## Checklist
+## Evidence
 
-- [ ] Tests pass locally
-- [ ] `CONTEXT.md` updated if new domain term introduced
-- [ ] ADR added under `docs/adr/` if decision is hard to reverse
-- [ ] No secrets committed (`.env` is gitignored)
-- [ ] README/feature table updated if user-facing behavior changed
+- **Before:**
+  **After:** <!-- the end of `scripts/check`; screenshots in light and dark if it is visible -->
 
-## Linked ticket
+## Merge Danger
 
-`.scratch/<feature>/issues/NN-<slug>.md`
+**Door:** <!-- two-way, or one-way and why -->
+
+**Blast Radius:** <!-- one word, then what could break -->

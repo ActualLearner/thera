@@ -1,6 +1,6 @@
 # ADR-0001: Two-Tier Hybrid Runtime (Nano Fast Path → Super/Ultra Escalation)
 
-**Status:** Accepted
+**Status:** Superseded by [ADR-0010](0010-scope-of-1.0.md): one model, and one second try
 **Date:** 2026-10-13
 
 ## Context

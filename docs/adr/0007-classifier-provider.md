@@ -1,6 +1,6 @@
 # ADR-0007: Hosted Classifier Provider (Jev via TypeSafe for Interrupt Labels + Endpoint Completeness)
 
-**Status:** Proposed (candidate)
+**Status:** Superseded by [ADR-0011](0011-spoken-phrases.md)
 **Date:** 2026-10-17
 
 ## Context

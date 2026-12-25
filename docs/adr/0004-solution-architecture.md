@@ -1,6 +1,6 @@
 # ADR-0004: Thera Solution Architecture (Submission Scope)
 
-**Status:** Proposed
+**Status:** Superseded by [ADR-0010](0010-scope-of-1.0.md) and [`ARCHITECTURE.md`](../ARCHITECTURE.md)
 **Date:** 2026-10-13
 
 ## Context

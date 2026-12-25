@@ -14,5 +14,9 @@ labels: bug
 2.
 
 **Environment**
-- Distro / display server (X11 or Wayland):
-- Thera version / commit:
+- Distribution, desktop, and X11 or Wayland:
+- Version (Settings → About), and `.deb`, AppImage or source:
+
+**Log**
+
+<!-- ~/.thera/log.txt has no goals, window titles or keys in it. -->

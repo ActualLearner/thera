@@ -1,7 +1,7 @@
 # 31: Finish Thera 1.0
 
-Status: in progress
-Started: 2026-12-25. The resume note is [`../RESUME.md`](../RESUME.md).
+Status: done
+Started and finished: 2026-12-25.
 
 ## Stock take (2026-12-25)
 
@@ -43,3 +43,19 @@ speak the same protocol; `main` keeps working until 36 brings them over together
 | 34 | Release build: `.deb` and AppImage, end-to-end test on the built app | A clean container installs the `.deb` and runs a goal |
 | 35 | Docs: README, architecture, glossary, ADRs, agent guide | Every sentence describes 1.0 |
 | 36 | `integration/v1` to `main`, tag `v1.0.0` | Release attached, tracker closed |
+
+## What came of it
+
+| # | PR | Checked how |
+|---|---|---|
+| | #20: the open work on `integration/hud-v3` to `main` | Its own tests |
+| 31 | #21 | `scripts/check` here and in CI |
+| 32 | #22 | 222 backend tests, 8 with real windows and keys |
+| 33 | #23, with the shell | The built app from a typed goal to a changed desktop; screenshots |
+| 34 | #24 | The `.deb` in clean Ubuntu 24.04 and Debian 13 containers, the AppImage, real speech |
+| 35 | #25 | Links and quoted messages checked against the code |
+
+The shell moved from 34 to 33, because the new window could not start without it.
+
+Real calls made along the way, all with made-up desktops: Groq 9 plans, 3 transcripts, 1 list of
+models; Deepgram 4 transcripts, 1 list of projects.

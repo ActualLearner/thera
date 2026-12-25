@@ -1,6 +1,6 @@
 # ADR-0005: GUI Grounding Resolver and Tier-2 Vision Tool
 
-**Status:** Accepted (vision deferred — late build)
+**Status:** Superseded by [ADR-0010](0010-scope-of-1.0.md): Thera does not click
 **Date:** 2026-10-14
 
 ## Context

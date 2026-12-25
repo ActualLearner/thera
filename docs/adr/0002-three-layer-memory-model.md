@@ -1,6 +1,6 @@
 # ADR-0002: Three-Layer Memory Model (PC Memory + Live Window + Long-Term Store)
 
-**Status:** Accepted
+**Status:** Superseded by [ADR-0010](0010-scope-of-1.0.md): a fresh snapshot, and the history
 **Date:** 2026-10-13
 
 ## Context

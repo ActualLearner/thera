@@ -1,11 +1,11 @@
-# Contributing — Thera
+# Contributing
 
-Thera is a **proprietary product**. External contributions are not accepted without a signed agreement. Contact hello@thera.sh.
+Thera is proprietary. Contributions from outside need a signed agreement first:
+hello@thera.sh.
 
-Internal workflow (team only):
+For everybody with access:
 
-- `main` is the submission/release branch — never push broken code directly.
-- Work happens on feature branches; open a PR for review.
-- Run the test suite before opening a PR.
-- Update `CONTEXT.md` (glossary) and add an ADR in `docs/adr/` when a decision is hard to reverse.
-- Track work in `.scratch/<feature>/issues/NN-<slug>.md` (see `docs/agents/issue-tracker.md`).
+- `main` is always releasable. Changes reach it through a PR with a green CI check.
+- `scripts/setup` once, `scripts/check` before every PR.
+- [`docs/agents/coding-standards.md`](docs/agents/coding-standards.md) applies to people too.
+- Tickets are files in `.scratch/`, see [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md).

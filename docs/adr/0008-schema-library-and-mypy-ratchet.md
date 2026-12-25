@@ -1,6 +1,6 @@
 # ADR-0008: Schema library, mypy ratchet, and algebraic-decision policy
 
-**Status:** Accepted (ticket 17)
+**Status:** Accepted in part: msgspec and strict mypy stay. The frozen contracts file is gone; `protocol.py` took its place
 
 **Date:** 2026-10-23
 

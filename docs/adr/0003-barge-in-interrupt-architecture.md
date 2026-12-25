@@ -1,6 +1,6 @@
 # ADR-0003: Barge-In Interrupt Architecture (Jev-Style Classifier → Abort / Steer / Enqueue)
 
-**Status:** Accepted
+**Status:** Superseded by [ADR-0011](0011-spoken-phrases.md)
 **Date:** 2026-10-13
 
 ## Context
